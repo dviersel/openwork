@@ -21,6 +21,17 @@ describe("mergeEnvStoreIntoEngineEnv", () => {
     expect(result.OPENWORK_SERVER_TOKEN).toBe("real-token");
   });
 
+  test("explicit wiring beats the store even for a key that is not reserved", () => {
+    // The existing OPENWORK_SERVER_TOKEN case is also caught by the reserved-key
+    // check, so it cannot distinguish precedence. This key is not reserved, so
+    // only the `merged[key] !== undefined` guard can keep the wired value.
+    const result = mergeEnvStoreIntoEngineEnv(
+      { CEP_CORP_CLAUDE_API_KEY: "wired-value" },
+      [{ key: "CEP_CORP_CLAUDE_API_KEY", value: "store-value" }],
+    );
+    expect(result.CEP_CORP_CLAUDE_API_KEY).toBe("wired-value");
+  });
+
   test("skips reserved keys even when the engine env has no such entry", () => {
     const result = mergeEnvStoreIntoEngineEnv({}, [
       { key: "OPENCODE_CONFIG", value: "/tmp/hijack.json" },
