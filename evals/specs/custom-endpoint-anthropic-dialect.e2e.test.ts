@@ -469,19 +469,24 @@ test.skipIf(missingRequirements.length > 0)(title, { timeout: 30 * 60_000 }, asy
   const credentialField = savedHeaders[AUTH_HEADER_NAME];
   const carriesEnvReference = typeof credentialField === "string" && ENV_REFERENCE_PATTERN.test(credentialField);
   const leaksLiteralCredential = JSON.stringify(savedEntry ?? {}).includes(AUTH_HEADER_VALUE);
-  // Custom-header auth must send neither of the built-in credential options.
-  const noBuiltInCredentialOption = savedOptions?.apiKey === undefined && savedOptions?.authToken === undefined;
+  // `createAnthropic` refuses to run without SOME apiKey — it calls `loadApiKey`
+  // unconditionally while building headers — so custom-header auth stores an
+  // empty placeholder rather than omitting the option. Asserting it is empty,
+  // not merely "not the secret", is deliberate: it stops the placeholder
+  // silently acquiring a real key later.
+  const apiKeyIsEmptyPlaceholder = savedOptions?.apiKey === "" && savedOptions?.authToken === undefined;
   evidence.recordAssertionEvidence(
-    "The saved entry carries the credential as an env reference on the custom header, and no built-in credential option",
+    "The saved entry carries the credential as an env reference on the custom header, with only an empty apiKey placeholder",
     `New provider ${JSON.stringify(newProviderId)} options.headers = ${JSON.stringify(savedHeaders)}; `
     + `options.apiKey = ${JSON.stringify(savedOptions?.apiKey ?? null)}; `
     + `options.authToken = ${JSON.stringify(savedOptions?.authToken ?? null)}.`,
-    newProviderId.length > 0 && carriesEnvReference && !leaksLiteralCredential && noBuiltInCredentialOption,
+    newProviderId.length > 0 && carriesEnvReference && !leaksLiteralCredential && apiKeyIsEmptyPlaceholder,
   );
   expect(newProviderId).not.toBe("");
   expect(carriesEnvReference).toBe(true);
   expect(leaksLiteralCredential).toBe(false);
-  expect(noBuiltInCredentialOption).toBe(true);
+  expect(savedOptions?.apiKey).toBe("");
+  expect(savedOptions?.authToken).toBeUndefined();
 
   const staticHeaderPersisted = savedHeaders[TENANT_HEADER_NAME] === TENANT_HEADER_VALUE;
   evidence.recordAssertionEvidence(
@@ -616,21 +621,28 @@ test.skipIf(missingRequirements.length > 0)(title, { timeout: 30 * 60_000 }, asy
     anthropicVersion: lastMessage.headers["anthropic-version"],
   };
   const credentialArrived = wire.corpToken === AUTH_HEADER_VALUE;
-  const noDefaultApiKeyHeader = wire.apiKey === undefined;
+  // `createAnthropic` ALWAYS emits `x-api-key`, and OpenCode's JSON provider
+  // config cannot express an `undefined` header value (the AI SDK drops only
+  // literal `undefined`), so absence is unachievable. The property that matters
+  // is that the header never carries the credential — and asserting it is
+  // empty, rather than merely "not the secret", stops it silently acquiring a
+  // real key later.
+  const apiKeyHeaderCarriesNoCredential = wire.apiKey !== AUTH_HEADER_VALUE && (wire.apiKey ?? "") === "";
   const noAuthorizationHeader = wire.authorization === undefined;
   const staticHeaderRodeAlong = wire.corpTenant === TENANT_HEADER_VALUE;
   const versionHeaderPresent = typeof wire.anthropicVersion === "string" && wire.anthropicVersion.length > 0;
   evidence.recordAssertionEvidence(
     "The engine's chat request reached the gateway with the custom credential header, the static routing header, "
-    + "an Anthropic version, and neither x-api-key nor Authorization",
+    + "an Anthropic version, no Authorization, and an x-api-key that carries no credential",
     `Last /messages request (sequence ${lastMessage.sequence}, model ${JSON.stringify(lastMessage.model)}) headers: `
     + `${JSON.stringify(wire)}.`,
-    credentialArrived && noDefaultApiKeyHeader && noAuthorizationHeader
+    credentialArrived && apiKeyHeaderCarriesNoCredential && noAuthorizationHeader
     && staticHeaderRodeAlong && versionHeaderPresent,
   );
   expect(lastMessage.model).toBe(MODEL_ID);
   expect(wire.corpToken).toBe(AUTH_HEADER_VALUE);
-  expect(wire.apiKey).toBeUndefined();
+  expect(wire.apiKey).not.toBe(AUTH_HEADER_VALUE);
+  expect(wire.apiKey ?? "").toBe("");
   expect(wire.authorization).toBeUndefined();
   expect(wire.corpTenant).toBe(TENANT_HEADER_VALUE);
   expect(versionHeaderPresent).toBe(true);
