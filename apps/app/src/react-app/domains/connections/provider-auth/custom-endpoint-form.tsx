@@ -66,8 +66,14 @@ export function CustomEndpointForm(props: CustomEndpointFormProps) {
   const [state, setState] = useState<CustomEndpointFormState>(() =>
     initialFormState(props.editing, props.takenProviderIds),
   );
+  // props.busy reflects the shared provider-auth store's busy flag, which
+  // this feature's save/probe actions never set (they don't go through
+  // startProviderAuth). Track the round trip locally so Save/Test disable
+  // and show a spinner for the actual network call, and a double-click
+  // during a multi-second gateway round trip can't fire twice.
+  const [localBusy, setLocalBusy] = useState(false);
 
-  const disabled = props.busy;
+  const disabled = props.busy || localBusy;
   const authSchemes = customEndpointAuthSchemes(state.dialect);
   const baseUrlHelpKey =
     state.dialect === "anthropic"
@@ -83,6 +89,8 @@ export function CustomEndpointForm(props: CustomEndpointFormProps) {
   };
 
   const handleTest = () => {
+    if (disabled) return;
+    setLocalBusy(true);
     void props
       .onProbe(toProbeRequest(state))
       .then((result) => setState((current) => applyProbeResult(current, result)))
@@ -91,21 +99,26 @@ export function CustomEndpointForm(props: CustomEndpointFormProps) {
           ...current,
           error: error instanceof Error ? error.message : String(error),
         }));
-      });
+      })
+      .finally(() => setLocalBusy(false));
   };
 
   const handleSave = () => {
+    if (disabled) return;
     const result = toDraft(state);
     if ("error" in result) {
       setState((current) => ({ ...current, error: result.error }));
       return;
     }
-    void props.onSave(result.draft, result.credential).catch((error: unknown) => {
-      setState((current) => ({
-        ...current,
-        error: error instanceof Error ? error.message : String(error),
-      }));
-    });
+    setLocalBusy(true);
+    void props.onSave(result.draft, result.credential)
+      .catch((error: unknown) => {
+        setState((current) => ({
+          ...current,
+          error: error instanceof Error ? error.message : String(error),
+        }));
+      })
+      .finally(() => setLocalBusy(false));
   };
 
   const updateModel = (index: number, patch: Partial<CustomEndpointModelDraft>) => {

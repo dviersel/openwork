@@ -29,6 +29,14 @@ export type CustomEndpointFormState = {
   headersText: string;
   models: CustomEndpointModelDraft[];
   providerId: string;
+  /**
+   * A provider id is immutable once created — it is the key the engine's
+   * config and the env store's credential reference both point at. Set when
+   * editing so `setName` cannot re-derive it out from under the existing
+   * entry (that would PATCH a new provider into existence and strand the
+   * old one, credential and all).
+   */
+  providerIdLocked: boolean;
   probeDetail: string | null;
   error: string | null;
 };
@@ -53,6 +61,7 @@ export function initialFormState(
       headersText: Object.keys(editing.headers).length > 0 ? JSON.stringify(editing.headers) : "",
       models: editing.models,
       providerId: editing.providerId,
+      providerIdLocked: true,
       probeDetail: null,
       error: null,
     };
@@ -70,6 +79,7 @@ export function initialFormState(
     headersText: "",
     models: [],
     providerId,
+    providerIdLocked: false,
     probeDetail: null,
     error: null,
   };
@@ -80,6 +90,9 @@ export function setName(
   name: string,
   taken: string[],
 ): CustomEndpointFormState {
+  if (state.providerIdLocked) {
+    return { ...state, name };
+  }
   const derived = deriveCustomEndpointIds(name, taken);
   return {
     ...state,

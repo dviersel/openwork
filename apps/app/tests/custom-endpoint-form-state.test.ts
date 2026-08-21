@@ -66,6 +66,16 @@ describe("custom-endpoint-form-state", () => {
     expect(state.credentialEnvKey).toBe("CEP_CORP_CLAUDE_API_KEY");
     expect(state.credential).toBe("");
     expect(state.envKeyTouched).toBe(true);
+    expect(state.providerIdLocked).toBe(true);
+  });
+
+  test("editing an endpoint never lets a name change move its provider id", () => {
+    const editing = editingDraft({ providerId: "cep_acme_gateway", credentialEnvKey: "CEP_ACME_GATEWAY_API_KEY" });
+    const state = initialFormState(editing, ["cep_acme_gateway"]);
+    const renamed = setName(state, "Acme Prod", ["cep_acme_gateway"]);
+    expect(renamed.providerId).toBe("cep_acme_gateway");
+    expect(renamed.credentialEnvKey).toBe(editing.credentialEnvKey);
+    expect(renamed.name).toBe("Acme Prod");
   });
 
   test('setDialect("openai") resets an unavailable auth scheme', () => {

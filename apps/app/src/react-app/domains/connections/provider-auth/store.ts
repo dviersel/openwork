@@ -2541,10 +2541,17 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
   const removeCustomEndpointAction = async (
     draft: Pick<CustomEndpointDraft, "providerId" | "credentialEnvKey">,
   ) => {
-    await removeCustomEndpoint(await resolveCustomEndpointClient(), draft);
-    options.markOpencodeConfigReloadRequired();
-    await refreshProviders({ dispose: true });
-    removeProviderFromState(draft.providerId);
+    setStateField("providerAuthError", null);
+    try {
+      await removeCustomEndpoint(await resolveCustomEndpointClient(), draft);
+      options.markOpencodeConfigReloadRequired();
+      await refreshProviders({ dispose: true });
+      removeProviderFromState(draft.providerId);
+    } catch (error) {
+      const message = describeProviderError(error, t("providers.disconnect_failed"));
+      setStateField("providerAuthError", message);
+      throw error instanceof Error ? error : new Error(message);
+    }
   };
 
   const probeCustomEndpointAction = async (input: CustomEndpointProbeRequest) => {
