@@ -33,7 +33,33 @@ const TENANT_HEADER_NAME = "X-Corp-Tenant";
 const TENANT_HEADER_VALUE = "applab";
 const EXTRA_HEADERS_JSON = JSON.stringify({ [TENANT_HEADER_NAME]: TENANT_HEADER_VALUE });
 
-/** The second endpoint: a gateway that proxies only /messages, no model list. */
+/**
+ * A second endpoint on the same dialect, authenticating with Bearer.
+ *
+ * This exists because the bearer branch was fixed on the strength of the SDK's
+ * type surface plus a shared code path, never exercised end to end.
+ * `@ai-sdk/anthropic` has no `authToken` option in the version the engine
+ * resolves, so the Authorization header has to be written by hand — and only a
+ * real chat turn proves it arrives. Both endpoints are added BEFORE the single
+ * apply-environment-changes step, so one engine respawn covers both and this
+ * coverage costs no extra restart.
+ */
+const BEARER_PROVIDER_NAME = "Corp Bearer Gateway";
+/**
+ * A DISTINCT model id, deliberately. When both endpoints exposed the same id
+ * and the same display name, selecting the second provider's entry did not
+ * change which gateway served the turn — the custom-header stub answered both
+ * pings. Distinct ids remove that confound, and they also make the wire
+ * assertion self-identifying: the model id on the request names the endpoint
+ * that served it.
+ */
+const BEARER_MODEL_ID = "claude-sonnet-4-5-corp-bearer";
+const BEARER_MODEL_NAME = "Claude Sonnet 4.5 (Bearer)";
+const BEARER_CREDENTIAL = "corp-bearer-secret";
+const BEARER_HEADER_VALUE = `Bearer ${BEARER_CREDENTIAL}`;
+const BEARER_REPLY = "the bearer gateway answered";
+
+/** A third endpoint: a gateway that proxies only /messages, no model list. */
 const PROXY_ONLY_PROVIDER_NAME = "Corp Gateway Proxy Only";
 const PROXY_ONLY_AUTH_HEADER_VALUE = "corp-proxy-only-secret";
 const PROXY_ONLY_PROBE_DETAIL = "Reachable. This gateway has no model list — add model ids by hand.";
@@ -56,7 +82,7 @@ const requirements: TestNeeds = { optIn: ["OPENWORK_EVAL_E2E_TESTS"] };
 const missingRequirements = unmetNeeds(requirements, process.env);
 const title = missingRequirements.length > 0
   ? `Custom endpoint Anthropic dialect skipped — needs: ${missingRequirements.join(", ")}`
-  : "an Anthropic-dialect custom endpoint reaches the gateway with a resolved custom-header credential";
+  : "Anthropic-dialect custom endpoints reach their gateways with resolved custom-header and bearer credentials";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -360,21 +386,86 @@ async function openCustomEndpointForm(app: Surface, totalTimeoutMs: number): Pro
   );
 }
 
-/** Fill the whole custom-endpoint form for an Anthropic gateway behind a custom auth header. */
-async function fillAnthropicCustomHeaderForm(app: Surface, input: {
+/** Fill the whole custom-endpoint form for an Anthropic gateway. */
+async function fillAnthropicForm(app: Surface, input: {
   name: string;
   baseUrl: string;
+  authScheme: "custom-header" | "bearer";
   credential: string;
   extraHeadersJson: string;
 }): Promise<void> {
   await fill(app, "#cep-name", input.name);
   await clickRadioOption(app, "cep-dialect-anthropic");
   await fill(app, "#cep-base-url", input.baseUrl);
-  // Selecting custom-header is what renders #cep-header-name at all.
-  await clickRadioOption(app, "cep-auth-custom-header");
-  await fill(app, "#cep-header-name", AUTH_HEADER_NAME);
+  await clickRadioOption(app, `cep-auth-${input.authScheme}`);
+  // Selecting custom-header is what renders #cep-header-name at all; the
+  // bearer scheme has no header-name field, so do not look for one.
+  if (input.authScheme === "custom-header") await fill(app, "#cep-header-name", AUTH_HEADER_NAME);
   await fill(app, "#cep-credential", input.credential);
   await fill(app, "#cep-headers", input.extraHeadersJson);
+}
+
+/** Run "Test connection" and wait for the gateway's model to land in the form. */
+async function testConnectionDiscoversModel(app: Surface, modelId: string): Promise<FormModelRow[]> {
+  await clickButton(app, "Test connection", { timeoutMs: TEST_CONNECTION_TIMEOUT_MS });
+  await waitFor(app, `[...document.querySelectorAll('input[id^="cep-model-id-"]')]
+    .some((input) => input.value === ${JSON.stringify(modelId)})`, {
+    timeoutMs: TEST_CONNECTION_TIMEOUT_MS,
+    label: "discovered custom endpoint model",
+  });
+  return readCustomEndpointFormModels(app);
+}
+
+/** Click "Save endpoint" and wait for the confirmation and a clean form close. */
+async function saveEndpoint(app: Surface): Promise<void> {
+  await clickButton(app, "Save endpoint");
+  await waitFor(app, `${JSON.stringify(SAVE_CONFIRMATION_TEXTS)}
+    .some((text) => document.body.innerText.includes(text))`, {
+    timeoutMs: 60_000,
+    label: "custom endpoint save confirmation",
+  });
+  await waitFor(app, `!document.getElementById("cep-name")`, {
+    timeoutMs: 60_000,
+    label: "custom endpoint form closed without an error",
+  });
+}
+
+/**
+ * Select a model under a named provider, send "ping", and wait for that
+ * gateway's own deterministic reply. Each stub answers with a different string,
+ * so the reply itself identifies which endpoint served the turn.
+ */
+async function askGateway(
+  app: Surface,
+  workspaceId: string,
+  providerName: string,
+  modelId: string,
+  reply: string,
+): Promise<string> {
+  // Each turn gets a FRESH session. The model picker writes
+  // `openwork.preferences.defaultModel`, which binds when a session is created;
+  // an existing session keeps the model it was created with. Sending a second
+  // prompt into the same session therefore goes to the FIRST endpoint no matter
+  // what the picker says — observed exactly that, twice, before adding this
+  // navigation: the custom-header stub answered both pings while the picker
+  // reported the bearer provider selected.
+  await go(app, `/workspace/${workspaceId}/session`);
+  await waitUntilInteractive(app, { timeoutMs: 60_000 });
+  const selected: ModelFacts = await selectModel(app, modelId, { provider: providerName });
+  expect(selected.selected).toBe(true);
+  // selectModel resolves the provider from the picker's group header; assert it
+  // so a selection that silently landed on the wrong provider fails here rather
+  // than as a confusing wrong-reply timeout later.
+  expect(selected.providerName).toBe(providerName);
+  expect(selected.id).toBe(modelId);
+  await sendComposerMessage(app, "ping");
+  await waitFor(app, `[...document.querySelectorAll('[data-message-role="assistant"]')]
+    .some((message) => (message.innerText ?? "").includes(${JSON.stringify(reply)}))`, {
+    timeoutMs: 120_000,
+    label: `deterministic reply from ${providerName}`,
+  });
+  const assistant = await waitForAssistantReply(app, { timeoutMs: 10_000 });
+  return assistant.text;
 }
 
 test.skipIf(missingRequirements.length > 0)(title, { timeout: 30 * 60_000 }, async ({ evidence, place }) => {
@@ -395,6 +486,12 @@ test.skipIf(missingRequirements.length > 0)(title, { timeout: 30 * 60_000 }, asy
     reply: REPLY,
     expectHeader: { name: AUTH_HEADER_NAME.toLowerCase(), value: AUTH_HEADER_VALUE },
   });
+  await using bearerGateway = await startAnthropicGateway({
+    modelId: BEARER_MODEL_ID,
+    modelName: BEARER_MODEL_NAME,
+    reply: BEARER_REPLY,
+    expectHeader: { name: "authorization", value: BEARER_HEADER_VALUE },
+  });
   await using desktop = await launchDesktop({
     name: "custom-endpoint-anthropic-dialect",
     host: place.host(),
@@ -413,21 +510,16 @@ test.skipIf(missingRequirements.length > 0)(title, { timeout: 30 * 60_000 }, asy
   await openAiSettings(desktop, workspaceId);
   await openCustomEndpointForm(desktop, OPEN_FORM_TIMEOUT_MS);
 
-  await fillAnthropicCustomHeaderForm(desktop, {
+  await fillAnthropicForm(desktop, {
     name: PROVIDER_NAME,
     baseUrl: gateway.baseUrl,
+    authScheme: "custom-header",
     credential: AUTH_HEADER_VALUE,
     extraHeadersJson: EXTRA_HEADERS_JSON,
   });
 
   // --- Test connection: discovery over the custom auth header ---------------
-  await clickButton(desktop, "Test connection", { timeoutMs: TEST_CONNECTION_TIMEOUT_MS });
-  await waitFor(desktop, `[...document.querySelectorAll('input[id^="cep-model-id-"]')]
-    .some((input) => input.value === ${JSON.stringify(MODEL_ID)})`, {
-    timeoutMs: TEST_CONNECTION_TIMEOUT_MS,
-    label: "discovered custom endpoint model",
-  });
-  const discoveredModels = await readCustomEndpointFormModels(desktop);
+  const discoveredModels = await testConnectionDiscoversModel(desktop, MODEL_ID);
   // The gateway's model list is the only place MODEL_NAME exists — the probe
   // could not have invented it, and it does not fall back to the id here.
   const discoveredTheGatewayModel = discoveredModels
@@ -449,16 +541,7 @@ test.skipIf(missingRequirements.length > 0)(title, { timeout: 30 * 60_000 }, asy
   expect(listCarriedTheCredential).toBe(true);
 
   // --- Save --------------------------------------------------------------
-  await clickButton(desktop, "Save endpoint");
-  await waitFor(desktop, `${JSON.stringify(SAVE_CONFIRMATION_TEXTS)}
-    .some((text) => document.body.innerText.includes(text))`, {
-    timeoutMs: 60_000,
-    label: "custom endpoint save confirmation",
-  });
-  await waitFor(desktop, `!document.getElementById("cep-name")`, {
-    timeoutMs: 60_000,
-    label: "custom endpoint form closed without an error",
-  });
+  await saveEndpoint(desktop);
 
   // --- Read what actually got persisted, through the server ----------------
   const savedProviders = await readRuntimeProviders(desktop);
@@ -508,7 +591,69 @@ test.skipIf(missingRequirements.length > 0)(title, { timeout: 30 * 60_000 }, asy
   );
   expect(credentialReachedEnvStore).toBe(true);
 
+  // --- Add the SECOND endpoint, on Bearer, before the restart --------------
+  // Adding it now means one apply-environment-changes covers both credentials,
+  // so proving bearer costs a form fill rather than a second engine respawn.
+  const providersAfterCustomHeader = await readRuntimeProviders(desktop);
+  await openCustomEndpointForm(desktop, OPEN_FORM_TIMEOUT_MS);
+  await fillAnthropicForm(desktop, {
+    name: BEARER_PROVIDER_NAME,
+    baseUrl: bearerGateway.baseUrl,
+    authScheme: "bearer",
+    credential: BEARER_CREDENTIAL,
+    extraHeadersJson: EXTRA_HEADERS_JSON,
+  });
+  const bearerDiscovered = await testConnectionDiscoversModel(desktop, BEARER_MODEL_ID);
+  const bearerProbeFoundModel = bearerDiscovered
+    .some((model) => model.id === BEARER_MODEL_ID && model.name === BEARER_MODEL_NAME);
+  evidence.recordAssertionEvidence(
+    "Test connection discovered the bearer gateway's model over an Authorization header",
+    `Discovered model rows: ${JSON.stringify(bearerDiscovered)}.`,
+    bearerProbeFoundModel,
+  );
+  expect(bearerProbeFoundModel).toBe(true);
+  await saveEndpoint(desktop);
+
+  const providersWithBearer = await readRuntimeProviders(desktop);
+  const bearerProviderId = Object.keys(providersWithBearer)
+    .find((id) => !(id in providersAfterCustomHeader)) ?? "";
+  const bearerEntry = isRecord(providersWithBearer[bearerProviderId])
+    ? providersWithBearer[bearerProviderId]
+    : null;
+  const bearerOptions = bearerEntry && isRecord(bearerEntry.options) ? bearerEntry.options : null;
+  const bearerHeaders = stringRecord(bearerOptions?.headers);
+  // The engine's SDK has no authToken option, so the scheme has to survive as a
+  // hand-written Authorization header holding the env reference — never a
+  // literal credential, and never the dead authToken field.
+  const bearerHeaderValue = bearerHeaders.Authorization ?? "";
+  const bearerReferencesEnv = /^Bearer \{env:[A-Za-z_][A-Za-z0-9_]*\}$/.test(bearerHeaderValue);
+  const bearerLeaksCredential = JSON.stringify(bearerEntry ?? {}).includes(BEARER_CREDENTIAL);
+  evidence.recordAssertionEvidence(
+    "The bearer endpoint persists an Authorization header holding an env reference, with an empty apiKey placeholder and no authToken",
+    `Provider ${JSON.stringify(bearerProviderId)} options.headers = ${JSON.stringify(bearerHeaders)}; `
+    + `options.apiKey = ${JSON.stringify(bearerOptions?.apiKey ?? null)}; `
+    + `options.authToken = ${JSON.stringify(bearerOptions?.authToken ?? null)}.`,
+    bearerProviderId.length > 0 && bearerReferencesEnv && !bearerLeaksCredential
+    && bearerOptions?.apiKey === "" && bearerOptions?.authToken === undefined,
+  );
+  expect(bearerProviderId).not.toBe("");
+  expect(bearerReferencesEnv).toBe(true);
+  expect(bearerLeaksCredential).toBe(false);
+  expect(bearerOptions?.apiKey).toBe("");
+  expect(bearerOptions?.authToken).toBeUndefined();
+
+  const bearerEnvKey = bearerHeaderValue.replace(/^Bearer \{env:/, "").replace(/\}$/, "");
+  const bearerStoredCredential = await readUserEnvValue(desktop, bearerEnvKey);
+  const bearerCredentialInEnvStore = bearerStoredCredential === BEARER_CREDENTIAL;
+  evidence.recordAssertionEvidence(
+    "The bearer credential landed in the env store under the key its Authorization header references",
+    `Env store key ${JSON.stringify(bearerEnvKey)} holds the configured credential: ${String(bearerCredentialInEnvStore)}.`,
+    bearerCredentialInEnvStore,
+  );
+  expect(bearerCredentialInEnvStore).toBe(true);
+
   await waitForText(desktop, PROVIDER_NAME, { timeoutMs: 30_000 });
+  await waitForText(desktop, BEARER_PROVIDER_NAME, { timeoutMs: 30_000 });
   const configuredShot = await screenshot(desktop);
   const configuredSeen = await validate(configuredShot, [
     `The AI settings page lists ${PROVIDER_NAME} as a configured provider`,
@@ -585,20 +730,11 @@ test.skipIf(missingRequirements.length > 0)(title, { timeout: 30 * 60_000 }, asy
     modelAvailable,
   );
   expect(modelAvailable).toBe(true);
-  const selected: ModelFacts = await selectModel(desktop, MODEL_ID, { provider: PROVIDER_NAME });
-  expect(selected.selected).toBe(true);
-
-  await sendComposerMessage(desktop, "ping");
-  await waitFor(desktop, `[...document.querySelectorAll('[data-message-role="assistant"]')]
-    .some((message) => (message.innerText ?? "").includes(${JSON.stringify(REPLY)}))`, {
-    timeoutMs: 120_000,
-    label: "deterministic custom endpoint reply",
-  });
-  const assistant = await waitForAssistantReply(desktop, { timeoutMs: 10_000 });
-  const replyRendered = assistant.text.includes(REPLY);
+  const assistantText = await askGateway(desktop, workspaceId, PROVIDER_NAME, MODEL_ID, REPLY);
+  const replyRendered = assistantText.includes(REPLY);
   evidence.recordAssertionEvidence(
     "The gateway's deterministic reply rendered in the desktop conversation",
-    `Latest assistant message: ${JSON.stringify(assistant.text)}.`,
+    `Latest assistant message: ${JSON.stringify(assistantText)}.`,
     replyRendered,
   );
   expect(replyRendered).toBe(true);
@@ -647,17 +783,78 @@ test.skipIf(missingRequirements.length > 0)(title, { timeout: 30 * 60_000 }, asy
   expect(wire.corpTenant).toBe(TENANT_HEADER_VALUE);
   expect(versionHeaderPresent).toBe(true);
 
+  // --- The bearer endpoint's own chat turn ---------------------------------
+  // The scheme the SDK cannot express natively. Only a real turn proves the
+  // hand-written Authorization header survives config, restart, and dispatch.
+  await eventually(() => readAvailableModels(desktop), {
+    within: 60_000,
+    intervalMs: 2_000,
+    label: "selectable bearer endpoint model after reconnect",
+    until: (available) => available.some((candidate) =>
+      candidate.selectable && candidate.providerName === BEARER_PROVIDER_NAME && candidate.id === BEARER_MODEL_ID),
+  });
+  const bearerAssistantText = await askGateway(
+    desktop, workspaceId, BEARER_PROVIDER_NAME, BEARER_MODEL_ID, BEARER_REPLY);
+  const bearerReplyRendered = bearerAssistantText.includes(BEARER_REPLY);
+  evidence.recordAssertionEvidence(
+    "The bearer gateway's own deterministic reply rendered, so the turn was served by that endpoint and not the other one",
+    `Latest assistant message: ${JSON.stringify(bearerAssistantText)}.`,
+    bearerReplyRendered,
+  );
+  expect(bearerReplyRendered).toBe(true);
+
+  const bearerRecorded = bearerGateway.requests();
+  const bearerLastMessage = bearerRecorded.filter((request) => request.path.endsWith("/messages")).at(-1);
+  if (!bearerLastMessage) {
+    throw new Error(
+      `The bearer gateway recorded no /messages request. `
+      + `Recorded paths: ${JSON.stringify(bearerRecorded.map((request) => request.path))}.`,
+    );
+  }
+  const bearerWire = {
+    authorization: bearerLastMessage.headers.authorization,
+    apiKey: bearerLastMessage.headers["x-api-key"],
+    corpTenant: bearerLastMessage.headers["x-corp-tenant"],
+    anthropicVersion: bearerLastMessage.headers["anthropic-version"],
+  };
+  const bearerCredentialArrived = bearerWire.authorization === BEARER_HEADER_VALUE;
+  const bearerApiKeyCarriesNoCredential = bearerWire.apiKey !== BEARER_CREDENTIAL
+    && (bearerWire.apiKey ?? "") === "";
+  evidence.recordAssertionEvidence(
+    "The bearer endpoint's chat request arrived with a resolved Authorization header, its static header, "
+    + "an Anthropic version, and an x-api-key carrying no credential",
+    `Last /messages request (sequence ${bearerLastMessage.sequence}, model ${JSON.stringify(bearerLastMessage.model)}) headers: `
+    + `${JSON.stringify(bearerWire)}.`,
+    bearerCredentialArrived && bearerApiKeyCarriesNoCredential
+    && bearerWire.corpTenant === TENANT_HEADER_VALUE
+    && typeof bearerWire.anthropicVersion === "string" && bearerWire.anthropicVersion.length > 0,
+  );
+  expect(bearerLastMessage.model).toBe(BEARER_MODEL_ID);
+  expect(bearerWire.authorization).toBe(BEARER_HEADER_VALUE);
+  expect(bearerWire.apiKey).not.toBe(BEARER_CREDENTIAL);
+  expect(bearerWire.apiKey ?? "").toBe("");
+  expect(bearerWire.corpTenant).toBe(TENANT_HEADER_VALUE);
+  expect(typeof bearerWire.anthropicVersion === "string" && bearerWire.anthropicVersion.length > 0).toBe(true);
+
   // The single most important assertion in this spec. The provider entry on
   // disk holds `{env:CEP_..._API_KEY}`; if that string ever appears on the
   // wire, substitution did not happen and the gateway was handed a reference
   // instead of a secret.
-  const leakedReferences = recorded.flatMap((request) =>
+  // Scans BOTH gateways: the bearer header embeds its reference as
+  // `Bearer {env:KEY}`, so a substring test is required there, not an exact
+  // match on the whole header value.
+  const allRecorded = [
+    ...recorded.map((request) => ({ gateway: PROVIDER_NAME, request })),
+    ...bearerRecorded.map((request) => ({ gateway: BEARER_PROVIDER_NAME, request })),
+  ];
+  const leakedReferences = allRecorded.flatMap(({ gateway: name, request }) =>
     Object.entries(request.headers)
-      .filter(([, value]) => ENV_REFERENCE_PATTERN.test(value))
-      .map(([name, value]) => ({ sequence: request.sequence, path: request.path, name, value })));
+      .filter(([, value]) => ENV_REFERENCE_PATTERN.test(value) || value.includes("{env:"))
+      .map(([header, value]) => ({ gateway: name, sequence: request.sequence, path: request.path, header, value })));
   evidence.recordAssertionEvidence(
-    "No request reached the gateway carrying an unresolved {env:...} reference as a header value",
-    `Scanned ${recorded.length} recorded requests; unresolved references found: ${JSON.stringify(leakedReferences)}.`,
+    "No request reached either gateway carrying an unresolved {env:...} reference in a header value",
+    `Scanned ${allRecorded.length} recorded requests across both gateways; `
+    + `unresolved references found: ${JSON.stringify(leakedReferences)}.`,
     leakedReferences.length === 0,
   );
   expect(leakedReferences).toEqual([]);
@@ -676,9 +873,10 @@ test.skipIf(missingRequirements.length > 0)(title, { timeout: 30 * 60_000 }, asy
 
   await openAiSettings(desktop, workspaceId);
   await openCustomEndpointForm(desktop, OPEN_FORM_TIMEOUT_MS);
-  await fillAnthropicCustomHeaderForm(desktop, {
+  await fillAnthropicForm(desktop, {
     name: PROXY_ONLY_PROVIDER_NAME,
     baseUrl: proxyOnlyGateway.baseUrl,
+    authScheme: "custom-header",
     credential: PROXY_ONLY_AUTH_HEADER_VALUE,
     extraHeadersJson: EXTRA_HEADERS_JSON,
   });
