@@ -1167,6 +1167,7 @@ export default {
   "providers.custom_endpoint_models_label": "Models",
   "providers.custom_endpoint_model_wire_id_label": "Upstream id",
   "providers.custom_endpoint_name_label": "Name",
+  "providers.custom_endpoint_not_found": "That custom endpoint could not be found. It may have already been removed.",
   "providers.custom_endpoint_reload_deferred": "Saved. It becomes selectable when the running session finishes and the engine reloads.",
   "providers.custom_endpoint_restart_required": "Saved. Apply changes on the Environment page to finish setting it up — the credential reaches the engine only after a restart.",
   "providers.custom_endpoint_remove": "Remove endpoint",

@@ -115,12 +115,18 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   const [oauthAutoBusy, setOauthAutoBusy] = useState(false);
   const [oauthCodeCopied, setOauthCodeCopied] = useState(false);
   const [oauthBrowserOpened, setOauthBrowserOpened] = useState(false);
+  // Decoupled from `props.customEndpoints.editing`: entering "custom" via the
+  // pinned Add row must show a blank form even if the caller's `editing`
+  // prop is still set from a prior Edit (Cancel returns to "list" without
+  // notifying the caller, so the prop alone can't be trusted at mount time).
+  const [customEndpointEditingDraft, setCustomEndpointEditingDraft] = useState<CustomEndpointDraft | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const providerPollRef = useRef<number | null>(null);
   const oauthAutoPollRef = useRef<number | null>(null);
   const oauthCodeCopiedResetRef = useRef<number | null>(null);
   const autoOpenedPreferredProviderIdRef = useRef<string | null>(null);
+  const autoOpenedCustomEndpointEditingRef = useRef<CustomEndpointDraft | null>(null);
 
   const formatProviderName = (id: string, fallback?: string) => {
     const named = fallback?.trim();
@@ -299,6 +305,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     setLocalError(null);
     setOauthCodeCopied(false);
     setOauthBrowserOpened(false);
+    setCustomEndpointEditingDraft(null);
   };
 
   const stopProviderPolling = () => {
@@ -326,6 +333,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   useEffect(() => {
     if (!props.open) {
       autoOpenedPreferredProviderIdRef.current = null;
+      autoOpenedCustomEndpointEditingRef.current = null;
       resetState();
     }
   }, [props.open]);
@@ -365,6 +373,23 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     props.preferredProviderId,
     resolvedView,
   ]);
+
+  // Opens straight to the custom-endpoint form, pre-filled, when the caller
+  // supplies an `editing` draft (Settings → AI's Edit button) — mirrors the
+  // preferredProviderId auto-open above, including the "only once per open"
+  // guard: Cancel returns to "list" without clearing the caller's `editing`
+  // prop, and without the ref this effect would immediately bounce the user
+  // straight back into the form they just canceled out of.
+  useEffect(() => {
+    if (!props.open || resolvedView !== "list") return;
+    const editing = props.customEndpoints?.editing;
+    if (!editing || autoOpenedCustomEndpointEditingRef.current === editing) return;
+    autoOpenedCustomEndpointEditingRef.current = editing;
+    queueMicrotask(() => {
+      setCustomEndpointEditingDraft(editing);
+      setView("custom");
+    });
+  }, [props.open, props.customEndpoints?.editing, resolvedView]);
 
   useEffect(() => {
     return () => {
@@ -836,6 +861,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                       className="flex w-full items-center gap-3 rounded-xl border border-dashed border-dls-border px-3 py-2 text-left"
                       onClick={() => {
                         setLocalError(null);
+                        setCustomEndpointEditingDraft(null);
                         setView("custom");
                       }}
                       disabled={actionDisabled}
@@ -858,7 +884,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     {t("providers.custom_endpoint_title")}
                   </div>
                   <CustomEndpointForm
-                    editing={props.customEndpoints.editing}
+                    editing={customEndpointEditingDraft}
                     takenProviderIds={props.customEndpoints.takenProviderIds}
                     busy={props.submitting}
                     error={props.error}

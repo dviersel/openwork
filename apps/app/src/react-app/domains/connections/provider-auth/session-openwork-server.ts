@@ -33,7 +33,13 @@ export type CreateSessionOpenworkServerInput = {
   hostToken?: () => string;
 };
 
-function resolveHostToken(endpoint: ResolvedWorkspaceEndpoint, live: string): string {
+/**
+ * Live host token if given, else the persisted one when the endpoint is
+ * loopback (host tokens never travel off-machine). Exported so any caller —
+ * store internals or a route's render-time visibility check — resolves the
+ * same value the client this endpoint builds actually authenticates with.
+ */
+export function resolveHostToken(endpoint: ResolvedWorkspaceEndpoint, live: string): string {
   if (live) return live;
   // Fallback mirrors openwork-server-store's getAuth(): persisted settings may
   // hold the host token (ensureDesktopLocalOpenworkConnection writes it), but

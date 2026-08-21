@@ -25,7 +25,6 @@ import { abortSessionSafe, forkSession, listCommands, revertSession, setSessionA
 import { useSessionManagementStore as sessionManagementStore } from "@/react-app/domains/session/sidebar/session-management-store";
 import {
   buildOpenworkWorkspaceBaseUrl,
-  isLoopbackOpenworkServerUrl,
   readOpenworkServerSettings,
 } from "@/app/lib/openwork-server";
 import {
@@ -125,6 +124,7 @@ import { CreateWorkspaceModal } from "@/react-app/domains/workspace/create-works
 import type { CreateWorkspaceOptions } from "@/react-app/domains/workspace/types";
 import { isCloudManagedProviderKey } from "@/react-app/domains/connections/provider-auth/cloud-provider-config";
 import type { CustomEndpointDraft } from "@/react-app/domains/connections/provider-auth/custom-endpoint-config";
+import { resolveHostToken } from "@/react-app/domains/connections/provider-auth/session-openwork-server";
 import { assignedModelOptions } from "@/react-app/domains/connections/provider-auth/assigned-model-options";
 import {
   filterEntitledModelOptions,
@@ -746,16 +746,14 @@ export function SessionRoute() {
 
   // Custom endpoints go through the host-token-scoped runtime-config routes
   // (see custom-endpoint-actions.ts), which only a local (non-remote)
-  // workspace's server ever grants — mirrors resolveHostToken in
-  // session-openwork-server.ts so the entry point is hidden, not
-  // shown-and-failing, wherever the write would 401.
+  // workspace's server ever grants. Uses the same resolveHostToken the
+  // store's client construction relies on, so the entry point is hidden,
+  // not shown-and-failing, wherever the write would 401.
   const hasCustomEndpointHostToken = useMemo(() => {
     const endpoint = selectedWorkspaceEndpoint;
     if (!endpoint || endpoint.isRemote) return false;
-    if (openworkServerHostInfoState?.hostToken?.trim()) return true;
-    if (!isLoopbackOpenworkServerUrl(endpoint.baseUrl)) return false;
-    return Boolean(openworkServerSettings.hostToken?.trim());
-  }, [selectedWorkspaceEndpoint, openworkServerHostInfoState?.hostToken, openworkServerSettings]);
+    return Boolean(resolveHostToken(endpoint, openworkServerHostInfoState?.hostToken?.trim() ?? ""));
+  }, [selectedWorkspaceEndpoint, openworkServerHostInfoState?.hostToken]);
 
   const handleApplyEnvironmentChanges = useCallback(async () => {
     if (!isDesktopRuntime()) {

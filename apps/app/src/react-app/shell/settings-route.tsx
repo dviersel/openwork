@@ -62,6 +62,10 @@ import { useOrgMcpConnections } from "@/react-app/domains/connections/use-org-mc
 import { createOpenworkServerStore, useOpenworkServerStoreSnapshot } from "@/react-app/domains/connections/openwork-server-store";
 import { createProviderAuthStore, useProviderAuthStoreSnapshot } from "@/react-app/domains/connections/provider-auth/store";
 import ProviderAuthModal from "@/react-app/domains/connections/provider-auth/provider-auth-modal";
+import {
+  isCustomEndpointProviderKey,
+  type CustomEndpointDraft,
+} from "@/react-app/domains/connections/provider-auth/custom-endpoint-config";
 import ConnectionsModals from "@/react-app/domains/connections/modals";
 import { AiSettingsView } from "@/react-app/domains/settings/pages/ai-view";
 // Side-effect imports: register extension config components into the registry.
@@ -915,6 +919,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       platform.openLink(getDenInferenceUrl(cloudSession.baseUrl));
     }, 0);
   }, [cloudSession.baseUrl, navigate, platform, providerAuthStore, selectedWorkspaceId]);
+
+  const [customEndpointEditing, setCustomEndpointEditing] = useState<CustomEndpointDraft | null>(null);
 
   const handleOpenProviderAuth = useCallback(() => {
     if (providerAuthStore.isProviderAddRestricted()) {
@@ -2096,6 +2102,74 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     await refreshRouteState();
   };
 
+  // Custom endpoints go through the host-token-scoped runtime-config routes
+  // (see custom-endpoint-actions.ts) — only granted when this store's own
+  // client actually carries a host token. Reads the same openworkServerStore
+  // snapshot the store's client resolution is built from, so this can never
+  // drift from what the write itself is authorized to do.
+  const hasCustomEndpointHostToken = Boolean(
+    openworkServerSnapshot.openworkServerStatus === "connected" &&
+    openworkServerSnapshot.openworkServerAuth?.hostToken?.trim(),
+  );
+
+  const resolveCustomEndpointDraft = useCallback(
+    async (providerId: string) => {
+      const drafts = await providerAuthStore.listCustomEndpoints();
+      return drafts.find((item) => item.providerId === providerId) ?? null;
+    },
+    [providerAuthStore],
+  );
+
+  const handleEditCustomEndpoint = useCallback(async (providerId: string) => {
+    let draft: CustomEndpointDraft | null = null;
+    try {
+      draft = await resolveCustomEndpointDraft(providerId);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t("app.unknown_error"));
+      return;
+    }
+    if (!draft) {
+      toast.error(t("providers.custom_endpoint_not_found"));
+      return;
+    }
+    setCustomEndpointEditing(draft);
+    void providerAuthStore.openProviderAuthModal();
+  }, [providerAuthStore, resolveCustomEndpointDraft]);
+
+  const handleRemoveCustomEndpoint = useCallback(async (providerId: string) => {
+    const draft = await resolveCustomEndpointDraft(providerId).catch(() => null);
+    await providerAuthStore.removeCustomEndpoint({
+      providerId,
+      credentialEnvKey: draft?.credentialEnvKey ?? "",
+    });
+    setConfigActionStatus(`${t("providers.disconnected_prefix")} ${providerId}`);
+  }, [providerAuthStore, resolveCustomEndpointDraft]);
+
+  const handleSaveCustomEndpoint = useCallback(
+    async (draft: CustomEndpointDraft, credential: string | null): Promise<void> => {
+      const result = await providerAuthStore.saveCustomEndpoint(draft, credential);
+      if (credential?.trim()) {
+        // The credential was written to the env store, and {env:...} is resolved
+        // by the engine from its own process env, which is fixed at spawn. A
+        // reload rebuilds the instance but not the process, so the endpoint
+        // stays broken until the stack is respawned. Mark it pending and tell
+        // the user, rather than claiming success.
+        void openworkServerSnapshot.openworkServerClient
+          ?.setUserEnvPendingChanges(true, environmentRuntimeKey)
+          .catch(() => undefined);
+        getReactQueryClient().invalidateQueries({
+          queryKey: ["settings", "environment", "pending-changes", environmentRuntimeKey],
+        });
+        toast.info(t("providers.custom_endpoint_restart_required"));
+      } else if (result.reload === "deferred") {
+        toast.info(t("providers.custom_endpoint_reload_deferred"));
+      }
+      setCustomEndpointEditing(null);
+      providerAuthStore.closeProviderAuthModal();
+    },
+    [environmentRuntimeKey, openworkServerSnapshot.openworkServerClient, providerAuthStore],
+  );
+
   const handleSelectSettingsWorkspace = useCallback((workspaceId: string) => {
     if (workspaceId === selectedWorkspaceId) return;
     setLegacySelectedWorkspaceId(workspaceId);
@@ -2260,6 +2334,10 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             providerDisconnectError={null}
             onOpenProviderAuth={handleOpenProviderAuth}
             onDisconnectProvider={async (providerId) => {
+              if (isCustomEndpointProviderKey(providerId)) {
+                await handleRemoveCustomEndpoint(providerId);
+                return;
+              }
               const message = await providerAuthStore.disconnectProvider(providerId);
               if (typeof message === "string" && message.trim()) {
                 setConfigActionStatus(message);
@@ -2269,6 +2347,10 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               provider.id.trim().toLowerCase() === "opencode" || provider.source !== "env"
             }
             canAddProviders={!providerAuthStore.isProviderAddRestricted()}
+            customEndpointIds={new Set(
+              providers.filter((provider) => isCustomEndpointProviderKey(provider.id)).map((provider) => provider.id),
+            )}
+            onEditCustomEndpoint={handleEditCustomEndpoint}
             organizationName={cloudSession.activeOrgName}
             cloudProviderIds={new Set([
               ...Object.values(providerAuthSnapshot.importedCloudProviders ?? {}).map((p) => p.providerId),
@@ -2692,7 +2774,16 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         onRefreshProviders={providerAuthStore.refreshProviders}
         showOpenWorkModelsSubscribe={showOpenWorkModelsSubscribe}
         onSubscribeOpenWorkModels={subscribeToOpenWorkModels}
-        onClose={() => providerAuthStore.closeProviderAuthModal()}
+        onClose={() => {
+          providerAuthStore.closeProviderAuthModal();
+          setCustomEndpointEditing(null);
+        }}
+        customEndpoints={hasCustomEndpointHostToken ? {
+          editing: customEndpointEditing,
+          takenProviderIds: providers.map((provider) => provider.id),
+          onProbe: providerAuthStore.probeCustomEndpoint,
+          onSave: handleSaveCustomEndpoint,
+        } : null}
       />
       <RenameWorkspaceModal
         open={renameWorkspaceId !== null}
