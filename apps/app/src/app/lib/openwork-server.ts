@@ -1487,6 +1487,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
     status: 6_000,
     diagnostics: AGENT_CONTEXT_DIAGNOSTICS_REQUEST_TIMEOUT_MS,
     config: 10_000,
+    providerEndpointProbe: 45_000,
     cloudMcpHealth: 12_000,
     cloudMcpProbeHealth: 30_000,
     cloudMcpReconcile: 60_000,
@@ -2393,6 +2394,49 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         hostToken,
         method: "DELETE",
         timeoutMs: timeouts.config,
+      }),
+
+    // Engine-global provider map (host-auth only — these routes are host-token
+    // scoped on the server, and probing carries a live credential).
+    listGlobalProviders: () =>
+      requestJson<{ provider: Record<string, Record<string, unknown>> }>(
+        baseUrl,
+        "/runtime-config/providers",
+        { token, hostToken, timeoutMs: timeouts.config },
+      ),
+
+    patchGlobalProviders: (update: Record<string, unknown>) =>
+      requestJson<{
+        ok: true;
+        changed: boolean;
+        provider: Record<string, Record<string, unknown>>;
+        reload: "reloaded" | "deferred" | "skipped";
+      }>(baseUrl, "/runtime-config/providers", {
+        token,
+        hostToken,
+        method: "PATCH",
+        body: { provider: update },
+        timeoutMs: timeouts.config,
+      }),
+
+    probeProviderEndpoint: (input: {
+      dialect: "anthropic" | "openai";
+      baseUrl: string;
+      authScheme: "x-api-key" | "bearer" | "custom-header";
+      authHeaderName?: string | null;
+      credential?: string | null;
+      headers?: Record<string, string> | null;
+    }) =>
+      requestJson<{
+        ok: boolean;
+        detail: string;
+        models: Array<{ id: string; name: string | null; catalog: Record<string, unknown> | null }>;
+      }>(baseUrl, "/provider-endpoint/probe", {
+        token,
+        hostToken,
+        method: "POST",
+        body: input,
+        timeoutMs: timeouts.providerEndpointProbe,
       }),
 
     createVoiceRealtimeSession: (payload?: { model?: string; sessionContext?: string }) =>
