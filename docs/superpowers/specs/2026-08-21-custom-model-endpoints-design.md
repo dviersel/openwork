@@ -228,9 +228,21 @@ can point at a variable they already set. It must satisfy
 `isValidEnvKey` and must not start with `OPENWORK_` or `OPENCODE_`, which
 `env-file.ts` reserves and strips on read.
 
-Because env only reaches the engine at spawn, saving reuses the existing
-"Apply changes" restart flow already built for the Environment settings page
-(`environment-variable-provider.tsx`).
+Because env only reaches the engine at spawn, a newly written credential needs
+a stack respawn, not a config reload. `client.reloadEngine()` rebuilds the
+engine *instance* and re-reads `OPENCODE_CONFIG`, but the process — and
+therefore `process.env`, and therefore every `{env:…}` substitution — is fixed
+at spawn. The path that actually applies a new variable is
+`handleApplyEnvironmentChanges` (`settings-route.tsx:2063`), which respawns the
+local stack via `engineStart(...)` and reconnects.
+
+Saving therefore marks env changes pending through
+`EnvironmentVariableProvider` and points the user at the existing "Apply
+changes" affordance, exactly as a hand-added variable already behaves. Saving
+never triggers the respawn itself: it is desktop-only and it refuses while
+sessions are running, and killing a run to add a provider would be worse than
+waiting. This is an inherent cost of keeping the credential out of the config
+file, not an oversight.
 
 The entry does **not** declare `env: [...]`. Declaring it would make
 `syncManagedProviderAuth` deliver the credential to the engine's auth API as
