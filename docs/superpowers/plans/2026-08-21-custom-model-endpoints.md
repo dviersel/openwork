@@ -1849,7 +1849,15 @@ Expected: PASS, 6 tests.
 
 - [ ] **Step 5: Wire it into `cli.ts`**
 
-In `apps/server/src/cli.ts`, the `engineEnv` object literal begins at line 78. Read the store and merge immediately after it is built, before `engineSpawnTemplate` (line 86) uses it. The `EnvService` is already available in this file — locate the existing instance rather than constructing a second one; if there is none in scope, construct one with `resolveDefaultEnvStorePath()` from `./env-file.js`.
+In `apps/server/src/cli.ts`, the `engineEnv` object literal begins at line 78. Read the store and merge immediately after it is built, before `engineSpawnTemplate` (line 86) uses it.
+
+There is **no** `EnvService` instance in `cli.ts` — the only one in the codebase is `server.ts:967`. Construct a local one. The no-argument constructor already defaults its path to `resolveDefaultEnvStorePath()`, so pass nothing:
+
+```ts
+const envStore = new EnvService();
+```
+
+`envStore.list()` resolves to `EnvRecord[]` (`{ key, value, updatedAt }`), which satisfies the merge helper's `Array<{ key: string; value: string }>` parameter. Guard it with `.catch(() => [])` so a missing or unreadable store file cannot stop the server from starting — the engine simply spawns without the store's variables, which is today's behavior.
 
 ```ts
     const engineEnv: Record<string, string | undefined> = mergeEnvStoreIntoEngineEnv({
@@ -1865,12 +1873,13 @@ In `apps/server/src/cli.ts`, the `engineEnv` object literal begins at line 78. R
 Add the import:
 
 ```ts
+import { EnvService } from "./env-file.js";
 import { mergeEnvStoreIntoEngineEnv } from "./engine-env.js";
 ```
 
 - [ ] **Step 6: Wire it into `embedded.ts`**
 
-Apply the same treatment to the `engineEnv` used at `apps/server/src/embedded.ts:220` and `:233`. Build it once, merge once, use it in both places.
+Apply the same treatment to the `engineEnv` used at `apps/server/src/embedded.ts:220` and `:233` — same `new EnvService()` construction, same `.catch(() => [])` guard. Build and merge it **once**, then use the merged value in both places; do not read the store twice.
 
 - [ ] **Step 7: Run the full server suite and typecheck**
 
