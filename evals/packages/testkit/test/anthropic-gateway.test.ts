@@ -93,3 +93,30 @@ test("hides the model list when exposeModelList is false", async () => {
     await gateway.close();
   }
 });
+
+test("answers a streaming request with server-sent events carrying the reply", async () => {
+  const gateway = await startAnthropicGateway({
+    modelId: MODEL_ID,
+    modelName: "Claude Sonnet 4.5",
+    reply: "gateway reached",
+    expectHeader: { name: "x-corp-token", value: "secret-value" },
+  });
+  try {
+    const response = await fetch(`${gateway.baseUrl}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-corp-token": "secret-value" },
+      body: JSON.stringify({ model: MODEL_ID, messages: [{ role: "user", content: "hi" }], stream: true }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "text/event-stream");
+    const text = await response.text();
+    // The engine always sets stream: true, so these frames are the only path
+    // by which a reply ever reaches a chat turn.
+    for (const event of ["message_start", "content_block_delta", "message_stop"]) {
+      assert.ok(text.includes(`event: ${event}`), `missing ${event} frame`);
+    }
+    assert.ok(text.includes('"text":"gateway reached"'));
+  } finally {
+    await gateway.close();
+  }
+});
