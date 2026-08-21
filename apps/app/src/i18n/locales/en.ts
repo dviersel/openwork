@@ -1173,6 +1173,7 @@ export default {
   "providers.custom_endpoint_remove": "Remove endpoint",
   "providers.custom_endpoint_save": "Save endpoint",
   "providers.custom_endpoint_test": "Test connection",
+  "providers.custom_endpoint_test_needs_credential": "Re-enter the credential to test this endpoint. The stored one is never sent back to the browser.",
   "providers.custom_endpoint_title": "Custom endpoint",
   "providers.custom_providers_disabled": "Custom providers are disabled by your organization.",
   "providers.disabled_in_config_suffix": "and disabled it in OpenCode config.",

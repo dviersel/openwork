@@ -74,6 +74,11 @@ export function CustomEndpointForm(props: CustomEndpointFormProps) {
   const [localBusy, setLocalBusy] = useState(false);
 
   const disabled = props.busy || localBusy;
+  // The stored credential never comes back to the browser (see the "keep the
+  // stored credential" contract in initialFormState), so testing an existing
+  // endpoint with a blank credential field would probe unauthenticated and
+  // report a false "Authentication failed" on a working gateway.
+  const testNeedsCredential = props.editing !== null && !state.credential.trim();
   const authSchemes = customEndpointAuthSchemes(state.dialect);
   const baseUrlHelpKey =
     state.dialect === "anthropic"
@@ -89,7 +94,7 @@ export function CustomEndpointForm(props: CustomEndpointFormProps) {
   };
 
   const handleTest = () => {
-    if (disabled) return;
+    if (disabled || testNeedsCredential) return;
     setLocalBusy(true);
     void props
       .onProbe(toProbeRequest(state))
@@ -311,8 +316,12 @@ export function CustomEndpointForm(props: CustomEndpointFormProps) {
 
       {errorMessage ? <FieldError>{errorMessage}</FieldError> : null}
 
+      {testNeedsCredential ? (
+        <FieldDescription>{t("providers.custom_endpoint_test_needs_credential")}</FieldDescription>
+      ) : null}
+
       <div className="flex items-center justify-between gap-2">
-        <Button variant="outline" onClick={handleTest} disabled={disabled}>
+        <Button variant="outline" onClick={handleTest} disabled={disabled || testNeedsCredential}>
           {disabled ? <Loader2 className="size-4 animate-spin" /> : null}
           {t("providers.custom_endpoint_test")}
         </Button>
