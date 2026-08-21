@@ -1521,7 +1521,7 @@ Expose Task 4 over HTTP so the renderer can test a gateway it cannot reach direc
 
 Model the harness on `apps/server/src/runtime-config-global-providers.test.ts:17-60` — same temp root, token constants, and `startServer` usage.
 
-**Read that file before writing this one.** The `ServerConfig` shape and what `startServer` returns are taken from it; the block below assumes `server.url` and `server.stop()`, so if the existing test does something different, follow the existing test and adjust the assertions rather than the harness.
+**Read that file before writing this one.** Three things below are already verified against it: `startServer(config)` resolves to an object with `port` and `stop()` (there is **no** `.url`), the config helper uses `satisfies ServerConfig` with the full field set copied below, and that test already proves a client bearer token on a host-token route gets **401** — which is what this task's first test asserts.
 
 Create `apps/server/src/custom-endpoint-probe-route.test.ts`:
 
@@ -1546,6 +1546,9 @@ async function createTempRoot(): Promise<string> {
   return root;
 }
 
+// Copied field-for-field from runtime-config-global-providers.test.ts.
+// `satisfies` (not `as`) — the no-typecast constraint binds tests too, and a
+// truncated literal will not typecheck against ServerConfig.
 function serverConfig(root: string): ServerConfig {
   return {
     host: "127.0.0.1",
@@ -1554,8 +1557,16 @@ function serverConfig(root: string): ServerConfig {
     token: CLIENT_TOKEN,
     hostToken: HOST_TOKEN,
     approval: { mode: "auto", timeoutMs: 1000 },
-    workspaces: [{ id: "primary", name: "Primary", path: root }],
-  } as ServerConfig;
+    corsOrigins: ["*"],
+    workspaces: [{ id: "ws_1", name: "Workspace", path: root, preset: "starter", workspaceType: "local" }],
+    authorizedRoots: [root],
+    readOnly: false,
+    startedAt: Date.now(),
+    tokenSource: "cli",
+    hostTokenSource: "cli",
+    logFormat: "pretty",
+    logRequests: false,
+  } satisfies ServerConfig;
 }
 
 afterEach(async () => {
@@ -1568,8 +1579,9 @@ describe("POST /provider-endpoint/probe", () => {
     const root = await createTempRoot();
     const server = await startServer(serverConfig(root));
     stops.push(() => server.stop());
+    const base = `http://127.0.0.1:${server.port}`;
 
-    const response = await fetch(`${server.url}/provider-endpoint/probe`, {
+    const response = await fetch(`${base}/provider-endpoint/probe`, {
       method: "POST",
       headers: { authorization: `Bearer ${CLIENT_TOKEN}`, "content-type": "application/json" },
       body: JSON.stringify({ dialect: "anthropic", baseUrl: "https://gw.example/v1", authScheme: "bearer" }),
@@ -1581,8 +1593,9 @@ describe("POST /provider-endpoint/probe", () => {
     const root = await createTempRoot();
     const server = await startServer(serverConfig(root));
     stops.push(() => server.stop());
+    const base = `http://127.0.0.1:${server.port}`;
 
-    const response = await fetch(`${server.url}/provider-endpoint/probe`, {
+    const response = await fetch(`${base}/provider-endpoint/probe`, {
       method: "POST",
       headers: { "x-openwork-host-token": HOST_TOKEN, "content-type": "application/json" },
       body: JSON.stringify({ dialect: "bedrock", baseUrl: "https://gw.example/v1", authScheme: "bearer" }),
@@ -1596,8 +1609,9 @@ describe("POST /provider-endpoint/probe", () => {
     const root = await createTempRoot();
     const server = await startServer(serverConfig(root));
     stops.push(() => server.stop());
+    const base = `http://127.0.0.1:${server.port}`;
 
-    const response = await fetch(`${server.url}/provider-endpoint/probe`, {
+    const response = await fetch(`${base}/provider-endpoint/probe`, {
       method: "POST",
       headers: { "x-openwork-host-token": HOST_TOKEN, "content-type": "application/json" },
       body: JSON.stringify({ dialect: "anthropic", baseUrl: "  ", authScheme: "bearer" }),
@@ -1609,6 +1623,7 @@ describe("POST /provider-endpoint/probe", () => {
     const root = await createTempRoot();
     const server = await startServer(serverConfig(root));
     stops.push(() => server.stop());
+    const base = `http://127.0.0.1:${server.port}`;
 
     const upstream = Bun.serve({
       port: 0,
@@ -1622,7 +1637,7 @@ describe("POST /provider-endpoint/probe", () => {
     });
     stops.push(() => upstream.stop(true));
 
-    const response = await fetch(`${server.url}/provider-endpoint/probe`, {
+    const response = await fetch(`${base}/provider-endpoint/probe`, {
       method: "POST",
       headers: { "x-openwork-host-token": HOST_TOKEN, "content-type": "application/json" },
       body: JSON.stringify({
