@@ -328,18 +328,24 @@ below.
   only for loopback servers. Against a remote OpenWork server the entry point
   is hidden rather than shown and failing.
 
-## Open risk
+## Resolved: model wire ids
 
-**Does the engine honor a model entry's `id` as the upstream id?**
-`buildCloudProviderConfig` writes `id` per model and the adaptive-thinking
-plugin reads `model.api?.id ?? model.id`, but it is unproven that the engine
-sends `id` on the wire rather than the map key.
+**Does the engine honor a model entry's `id` as the upstream id?** Yes.
 
-Resolution: the first implementation step is a throwaway probe against the
-Anthropic stub asserting which id reaches the gateway. If `id` is not honored,
-the wire-id field is dropped, display id must equal the gateway's id, and the
-form warns that non-canonical model names lose extended-thinking detection.
-The feature ships either way; only the mapping field is at stake.
+Spike run 2026-08-21: a provider entry was installed via
+`PATCH /runtime-config/providers` with a mismatched pair —
+`"models": { "display-id": { "id": "wire-id", "name": "Spike Model" } }` —
+pointed at a throwaway Anthropic-dialect stub gateway
+(`evals/packages/testkit/src/anthropic-gateway.ts`). A session was created and
+a message sent through the engine's `/opencode/*` proxy selecting
+`providerID: "cep_spike"`, `modelID: "display-id"`. The stub recorded exactly
+one `POST /v1/messages` request, whose JSON body's `model` field was
+`"wire-id"` — the map key never reached the gateway.
+
+Branch taken: the engine honors `id`. `wireId` stays in Task 3 exactly as
+this spec describes: `CustomEndpointModelDraft` keeps the upstream-id field,
+the form in Task 8 keeps the "Upstream id" column, and no canonical-name
+warning is needed.
 
 ## Files
 
