@@ -31,6 +31,7 @@ import {
   resolveSameServerMcpAppResource,
 } from "./mcp-app-host.js";
 import { CONNECT_MCP_SERVER_NAME_PREFIX } from "./connect-mcp-server-catalog.js";
+import { probeCustomEndpoint, type CustomEndpointProbeInput } from "./custom-endpoint-probe.js";
 import {
   buildMcpAppSandboxCsp,
   MCP_APP_SANDBOX_PROXY_CSS,
@@ -383,6 +384,39 @@ function parseDisabledProvidersPayload(value: unknown): string[] {
     if (!providers.includes(provider)) providers.push(provider);
   }
   return providers;
+}
+
+function parseCustomEndpointProbePayload(body: Record<string, unknown>): CustomEndpointProbeInput {
+  const dialect = body.dialect;
+  if (dialect !== "anthropic" && dialect !== "openai") {
+    throw new ApiError(400, "invalid_payload", "dialect must be \"anthropic\" or \"openai\"");
+  }
+  const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
+  if (!baseUrl) throw new ApiError(400, "invalid_payload", "baseUrl is required");
+
+  const authScheme = body.authScheme;
+  if (authScheme !== "x-api-key" && authScheme !== "bearer" && authScheme !== "custom-header") {
+    throw new ApiError(400, "invalid_payload", "authScheme must be \"x-api-key\", \"bearer\", or \"custom-header\"");
+  }
+  if (authScheme === "custom-header" && (typeof body.authHeaderName !== "string" || !body.authHeaderName.trim())) {
+    throw new ApiError(400, "invalid_payload", "authHeaderName is required for the custom-header scheme");
+  }
+
+  const headers: Record<string, string> = {};
+  if (isRecord(body.headers)) {
+    for (const [name, value] of Object.entries(body.headers)) {
+      if (typeof value === "string") headers[name] = value;
+    }
+  }
+
+  return {
+    dialect,
+    baseUrl,
+    authScheme,
+    authHeaderName: typeof body.authHeaderName === "string" ? body.authHeaderName : null,
+    credential: typeof body.credential === "string" ? body.credential : null,
+    headers,
+  };
 }
 
 function parseRuntimeProviderPatchPayload(body: Record<string, unknown>): Record<string, unknown> {
@@ -2632,6 +2666,14 @@ function createRoutes(
       runtimeConfigPath: openworkRuntimeConfigFilePath(config),
       reload: shouldReload ? (reloadDeferred ? "deferred" : "reloaded") : "skipped",
     });
+  });
+
+  addRoute(routes, "POST", "/provider-endpoint/probe", "host-token", async (ctx) => {
+    // Host scope: the request carries a live credential, so it must never be
+    // reachable with a workspace client token.
+    const body = await readJsonBody(ctx.request);
+    const probe = parseCustomEndpointProbePayload(body);
+    return jsonResponse(await probeCustomEndpoint(probe));
   });
 
   addRoute(routes, "GET", "/workspace/:id/runtime-config", "client", async (ctx) => {
