@@ -25,6 +25,7 @@ import { abortSessionSafe, forkSession, listCommands, revertSession, setSessionA
 import { useSessionManagementStore as sessionManagementStore } from "@/react-app/domains/session/sidebar/session-management-store";
 import {
   buildOpenworkWorkspaceBaseUrl,
+  isLoopbackOpenworkServerUrl,
   readOpenworkServerSettings,
 } from "@/app/lib/openwork-server";
 import {
@@ -123,6 +124,7 @@ import { CreateRemoteWorkspaceModal } from "@/react-app/domains/workspace/create
 import { CreateWorkspaceModal } from "@/react-app/domains/workspace/create-workspace-modal";
 import type { CreateWorkspaceOptions } from "@/react-app/domains/workspace/types";
 import { isCloudManagedProviderKey } from "@/react-app/domains/connections/provider-auth/cloud-provider-config";
+import type { CustomEndpointDraft } from "@/react-app/domains/connections/provider-auth/custom-endpoint-config";
 import { assignedModelOptions } from "@/react-app/domains/connections/provider-auth/assigned-model-options";
 import {
   filterEntitledModelOptions,
@@ -741,6 +743,19 @@ export function SessionRoute() {
     }),
     [client?.baseUrl, openworkServerHostInfoState?.pid, openworkServerHostInfoState?.port],
   );
+
+  // Custom endpoints go through the host-token-scoped runtime-config routes
+  // (see custom-endpoint-actions.ts), which only a local (non-remote)
+  // workspace's server ever grants — mirrors resolveHostToken in
+  // session-openwork-server.ts so the entry point is hidden, not
+  // shown-and-failing, wherever the write would 401.
+  const hasCustomEndpointHostToken = useMemo(() => {
+    const endpoint = selectedWorkspaceEndpoint;
+    if (!endpoint || endpoint.isRemote) return false;
+    if (openworkServerHostInfoState?.hostToken?.trim()) return true;
+    if (!isLoopbackOpenworkServerUrl(endpoint.baseUrl)) return false;
+    return Boolean(openworkServerSettings.hostToken?.trim());
+  }, [selectedWorkspaceEndpoint, openworkServerHostInfoState?.hostToken, openworkServerSettings]);
 
   const handleApplyEnvironmentChanges = useCallback(async () => {
     if (!isDesktopRuntime()) {
@@ -2120,6 +2135,28 @@ export function SessionRoute() {
     });
   }, [handleOpenSettings, restrictionNotice, sessionProviderAuthStore]);
 
+  const handleSaveCustomEndpoint = useCallback(
+    async (draft: CustomEndpointDraft, credential: string | null): Promise<void> => {
+      const result = await sessionProviderAuthStore.saveCustomEndpoint(draft, credential);
+      if (credential?.trim()) {
+        // The credential was written to the env store, and {env:...} is resolved
+        // by the engine from its own process env, which is fixed at spawn. A
+        // reload rebuilds the instance but not the process, so the endpoint
+        // stays broken until the stack is respawned. Mark it pending and tell
+        // the user, rather than claiming success.
+        void client?.setUserEnvPendingChanges(true, environmentRuntimeKey).catch(() => undefined);
+        getReactQueryClient().invalidateQueries({
+          queryKey: ["settings", "environment", "pending-changes", environmentRuntimeKey],
+        });
+        toast.info(t("providers.custom_endpoint_restart_required"));
+      } else if (result.reload === "deferred") {
+        toast.info(t("providers.custom_endpoint_reload_deferred"));
+      }
+      sessionProviderAuthStore.closeProviderAuthModal();
+    },
+    [client, environmentRuntimeKey, sessionProviderAuthStore],
+  );
+
   // "Connect more providers" in the compact model picker (and anything else
   // outside this route's prop tree) requests the provider auth modal here.
   useEffect(() => {
@@ -2674,6 +2711,12 @@ export function SessionRoute() {
         onSubmitOAuth: sessionProviderAuthStore.completeProviderAuthOAuth,
         onRefreshProviders: sessionProviderAuthStore.refreshProviders,
         onClose: () => sessionProviderAuthStore.closeProviderAuthModal(),
+        customEndpoints: hasCustomEndpointHostToken ? {
+          editing: null,
+          takenProviderIds: providers.map((provider) => provider.id),
+          onProbe: sessionProviderAuthStore.probeCustomEndpoint,
+          onSave: handleSaveCustomEndpoint,
+        } : null,
       } : null}
       settingsSlot={
         <SettingsSurface

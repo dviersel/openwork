@@ -80,6 +80,15 @@ import {
   isCloudProviderOutOfSync,
   resolveCloudProviderCredentials,
 } from "./cloud-provider-config";
+import {
+  listCustomEndpoints,
+  removeCustomEndpoint,
+  saveCustomEndpoint,
+  type CustomEndpointClient,
+  type CustomEndpointProbeRequest,
+  type CustomEndpointProbeResponse,
+} from "./custom-endpoint-actions";
+import type { CustomEndpointDraft } from "./custom-endpoint-config";
 import { dispatchNewProviders } from "../../../../app/lib/provider-events";
 import { updateManagedDisabledProviders } from "../managed-engine-config";
 import {
@@ -2494,6 +2503,54 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     listeners.clear();
   };
 
+  // Deliberately NOT gated on `resolveOpenworkConfigTarget(...).canUseOpenworkServer`.
+  // That flag requires a non-null runtime workspace id (store.ts:404-418), but every
+  // route this feature uses is ENGINE-GLOBAL and takes no workspace:
+  // GET/PATCH /runtime-config/providers and POST /provider-endpoint/probe. Gating on
+  // a workspace would refuse to add a corporate endpoint before any workspace exists
+  // — a real flow here (see evals/specs/cloud-provider-before-workspace.e2e.test.ts),
+  // and a bad first-run experience for exactly the user this feature is for.
+  const resolveCustomEndpointClient = async (): Promise<CustomEndpointClient> => {
+    const snapshot = options.openworkServer.getSnapshot();
+    const client = snapshot.openworkServerClient;
+    if (snapshot.openworkServerStatus !== "connected" || !client) {
+      throw new Error("OpenWork server unavailable. Connect to manage custom endpoints.");
+    }
+    return client;
+  };
+
+  const listCustomEndpointsAction = async () => {
+    return await listCustomEndpoints(await resolveCustomEndpointClient());
+  };
+
+  const saveCustomEndpointAction = async (
+    draft: CustomEndpointDraft,
+    credential: string | null,
+  ) => {
+    // Custom endpoints are custom providers: the org policy that governs those
+    // governs these, with no new policy surface.
+    assertProviderAllowedByDesktopPolicy(draft.providerId);
+    const result = await saveCustomEndpoint(await resolveCustomEndpointClient(), draft, credential);
+    options.markOpencodeConfigReloadRequired();
+    await refreshProviders({ dispose: true });
+    refreshSnapshot();
+    emitChange();
+    return result;
+  };
+
+  const removeCustomEndpointAction = async (
+    draft: Pick<CustomEndpointDraft, "providerId" | "credentialEnvKey">,
+  ) => {
+    await removeCustomEndpoint(await resolveCustomEndpointClient(), draft);
+    options.markOpencodeConfigReloadRequired();
+    await refreshProviders({ dispose: true });
+    removeProviderFromState(draft.providerId);
+  };
+
+  const probeCustomEndpointAction = async (input: CustomEndpointProbeRequest) => {
+    return await (await resolveCustomEndpointClient()).probeProviderEndpoint(input);
+  };
+
   refreshSnapshot();
 
   return {
@@ -2516,6 +2573,10 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     isProviderAddRestricted,
     openProviderAuthModal,
     closeProviderAuthModal,
+    listCustomEndpoints: listCustomEndpointsAction,
+    saveCustomEndpoint: saveCustomEndpointAction,
+    removeCustomEndpoint: removeCustomEndpointAction,
+    probeCustomEndpoint: probeCustomEndpointAction,
   };
 }
 

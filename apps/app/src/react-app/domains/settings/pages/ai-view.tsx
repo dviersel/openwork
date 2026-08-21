@@ -52,6 +52,9 @@ export type AiSettingsViewProps = {
   onSubscribeOpenWorkModels?: () => void | Promise<void>;
   onDismissOpenWorkModels?: () => void | Promise<void>;
   cloudProvidersView?: ReactNode;
+  /** Provider ids owned by the custom-endpoint feature (key prefix `cep_`). */
+  customEndpointIds?: Set<string>;
+  onEditCustomEndpoint?: (providerId: string) => void | Promise<void>;
 };
 
 function providerSourceLabel(source?: ConnectedProvider["source"]) {
@@ -186,24 +189,35 @@ export function AiSettingsView(props: AiSettingsViewProps) {
                       <div className="truncate font-mono text-xs text-muted-foreground">{provider.id}</div>
                     </div>
                   </div>
-                  {!managedByCloud ? (
-                    <Button
-                      variant="destructive"
-                      onClick={() => void props.onDisconnectProvider(provider.id)}
-                      disabled={
-                        props.busy ||
-                        props.providerAuthBusy ||
-                        props.disconnectingProviderId !== null ||
-                        !props.canDisconnectProvider(provider)
-                      }
-                    >
-                      {props.disconnectingProviderId === provider.id
-                        ? t("settings.disconnecting")
-                        : props.canDisconnectProvider(provider)
-                          ? t("settings.disconnect")
-                          : t("settings.managed_by_env")}
-                    </Button>
-                  ) : null}
+                  <div className="flex items-center gap-2">
+                    {props.customEndpointIds?.has(provider.id) && props.onEditCustomEndpoint ? (
+                      <Button
+                        variant="outline"
+                        onClick={() => void props.onEditCustomEndpoint?.(provider.id)}
+                        disabled={props.busy || props.providerAuthBusy}
+                      >
+                        {t("common.edit")}
+                      </Button>
+                    ) : null}
+                    {!managedByCloud ? (
+                      <Button
+                        variant="destructive"
+                        onClick={() => void props.onDisconnectProvider(provider.id)}
+                        disabled={
+                          props.busy ||
+                          props.providerAuthBusy ||
+                          props.disconnectingProviderId !== null ||
+                          !props.canDisconnectProvider(provider)
+                        }
+                      >
+                        {props.disconnectingProviderId === provider.id
+                          ? t("settings.disconnecting")
+                          : props.canDisconnectProvider(provider)
+                            ? t("settings.disconnect")
+                            : t("settings.managed_by_env")}
+                      </Button>
+                    ) : null}
+                  </div>
                 </LayoutSectionItem>
               );
             })}

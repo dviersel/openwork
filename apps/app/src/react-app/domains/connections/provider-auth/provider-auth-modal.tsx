@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Loader2,
+  Plus,
   Search,
 } from "lucide-react";
 import {
@@ -28,8 +29,15 @@ import { openDesktopUrl } from "@/app/lib/desktop";
 import { isDesktopRuntime } from "@/app/utils";
 import { compareProviders } from "@/app/utils/providers";
 import { Button } from "@/components/ui/button";
+import { t } from "@/i18n";
 import { ProviderIcon } from "../../../design-system/provider-icon";
 import { TextInput } from "../../../design-system/text-input";
+import type {
+  CustomEndpointProbeRequest,
+  CustomEndpointProbeResponse,
+} from "./custom-endpoint-actions";
+import type { CustomEndpointDraft } from "./custom-endpoint-config";
+import { CustomEndpointForm } from "./custom-endpoint-form";
 import type {
   ProviderAuthMethod,
   ProviderAuthProvider,
@@ -80,6 +88,12 @@ export type ProviderAuthModalProps = {
   onRefreshProviders?: () => Promise<unknown>;
   showOpenWorkModelsSubscribe?: boolean;
   onSubscribeOpenWorkModels?: () => void | Promise<void>;
+  customEndpoints?: {
+    editing: CustomEndpointDraft | null;
+    takenProviderIds: string[];
+    onProbe: (input: CustomEndpointProbeRequest) => Promise<CustomEndpointProbeResponse>;
+    onSave: (draft: CustomEndpointDraft, credential: string | null) => Promise<void>;
+  } | null;
   onClose: () => void;
 };
 
@@ -88,7 +102,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   const isRemoteWorker = workerType === "remote";
 
   const [view, setView] = useState<
-    "list" | "method" | "api" | "oauth-code" | "oauth-auto" | "openwork-subscribe"
+    "list" | "method" | "api" | "oauth-code" | "oauth-auto" | "openwork-subscribe" | "custom"
   >("list");
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
   const [apiKeyInput, setApiKeyInput] = useState("");
@@ -218,7 +232,10 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     [entries, selectedProviderId],
   );
 
-  const resolvedView = selectedEntry ? view : "list";
+  // The custom-endpoint form has no corresponding `selectedEntry` (it is not
+  // one of the auth-method entries), so it is exempted from the fallback
+  // that otherwise snaps an entry-less view back to "list".
+  const resolvedView = view === "custom" ? "custom" : selectedEntry ? view : "list";
   const errorMessage = localError ?? props.error;
 
   // Connected providers lead the list so the two groups render as one flat
@@ -813,7 +830,42 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     </div>
                   )}
 
+                  {props.customEndpoints ? (
+                    <button
+                      type="button"
+                      className="flex w-full items-center gap-3 rounded-xl border border-dashed border-dls-border px-3 py-2 text-left"
+                      onClick={() => {
+                        setLocalError(null);
+                        setView("custom");
+                      }}
+                      disabled={actionDisabled}
+                    >
+                      <Plus className="size-4 text-muted-foreground" />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium text-dls-text">{t("providers.custom_endpoint_add")}</span>
+                        <span className="block truncate text-xs text-muted-foreground">{t("providers.custom_endpoint_desc")}</span>
+                      </span>
+                    </button>
+                  ) : null}
+
                   <div className="text-[11px] text-gray-9">Arrow keys to navigate, Enter to select.</div>
+                </div>
+              ) : null}
+
+              {resolvedView === "custom" && props.customEndpoints ? (
+                <div className="rounded-xl border border-gray-6/40 bg-gray-2/50 shadow-sm p-5">
+                  <div className="mb-4 text-sm font-medium text-gray-12">
+                    {t("providers.custom_endpoint_title")}
+                  </div>
+                  <CustomEndpointForm
+                    editing={props.customEndpoints.editing}
+                    takenProviderIds={props.customEndpoints.takenProviderIds}
+                    busy={props.submitting}
+                    error={props.error}
+                    onProbe={props.customEndpoints.onProbe}
+                    onSave={props.customEndpoints.onSave}
+                    onCancel={() => setView("list")}
+                  />
                 </div>
               ) : null}
 
