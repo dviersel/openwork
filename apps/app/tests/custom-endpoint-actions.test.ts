@@ -100,6 +100,13 @@ describe("saveCustomEndpoint", () => {
     expect(calls.map((call) => call.name)).toEqual(["patchGlobalProviders"]);
   });
 
+  test("refuses to save a provider key this feature does not own", async () => {
+    const { client, calls } = stubClient();
+    await expect(saveCustomEndpoint(client, draft({ providerId: "lpr_anthropic_team" }), "secret-value"))
+      .rejects.toThrow("lpr_anthropic_team is not a custom endpoint.");
+    expect(calls).toEqual([]);
+  });
+
   test("refuses to save an invalid draft before touching anything", async () => {
     const { client, calls } = stubClient();
     await expect(saveCustomEndpoint(client, draft({ models: [] }), "secret-value"))

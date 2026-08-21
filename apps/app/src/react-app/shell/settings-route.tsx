@@ -63,6 +63,8 @@ import { createOpenworkServerStore, useOpenworkServerStoreSnapshot } from "@/rea
 import { createProviderAuthStore, useProviderAuthStoreSnapshot } from "@/react-app/domains/connections/provider-auth/store";
 import ProviderAuthModal from "@/react-app/domains/connections/provider-auth/provider-auth-modal";
 import {
+  CUSTOM_ENDPOINT_PREFIX,
+  deriveCustomEndpointIds,
   isCustomEndpointProviderKey,
   type CustomEndpointDraft,
 } from "@/react-app/domains/connections/provider-auth/custom-endpoint-config";
@@ -2139,15 +2141,25 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       return;
     }
     setCustomEndpointEditing(draft);
-    void providerAuthStore.openProviderAuthModal();
+    void providerAuthStore.openProviderAuthModal().catch((error: unknown) => {
+      toast.error(error instanceof Error ? error.message : t("app.unknown_error"));
+      // The modal never opened, so the next Edit click must not walk in with
+      // this stale draft already selected.
+      setCustomEndpointEditing(null);
+    });
   }, [providerAuthStore, resolveCustomEndpointDraft]);
 
   const handleRemoveCustomEndpoint = useCallback(async (providerId: string) => {
     const draft = await resolveCustomEndpointDraft(providerId).catch(() => null);
-    await providerAuthStore.removeCustomEndpoint({
-      providerId,
-      credentialEnvKey: draft?.credentialEnvKey ?? "",
-    });
+    // The lookup is best-effort (a server hiccup, or a hand-edited entry that
+    // no longer parses); when it comes back empty, re-derive the env key the
+    // same way it was minted on save so the common failure path still deletes
+    // it instead of orphaning it in the env store.
+    const credentialEnvKey =
+      draft?.credentialEnvKey ??
+      deriveCustomEndpointIds(providerId.replace(new RegExp(`^${CUSTOM_ENDPOINT_PREFIX}`, "i"), ""), [])
+        .credentialEnvKey;
+    await providerAuthStore.removeCustomEndpoint({ providerId, credentialEnvKey });
     setConfigActionStatus(`${t("providers.disconnected_prefix")} ${providerId}`);
   }, [providerAuthStore, resolveCustomEndpointDraft]);
 

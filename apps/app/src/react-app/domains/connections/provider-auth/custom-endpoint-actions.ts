@@ -57,6 +57,9 @@ export async function saveCustomEndpoint(
   draft: CustomEndpointDraft,
   credential: string | null,
 ): Promise<{ reload: string }> {
+  if (!isCustomEndpointProviderKey(draft.providerId)) {
+    throw new Error(`${draft.providerId} is not a custom endpoint.`);
+  }
   const invalid = validateCustomEndpointDraft(draft);
   if (invalid) throw new Error(invalid);
 

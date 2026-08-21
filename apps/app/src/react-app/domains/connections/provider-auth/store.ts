@@ -88,7 +88,7 @@ import {
   type CustomEndpointProbeRequest,
   type CustomEndpointProbeResponse,
 } from "./custom-endpoint-actions";
-import type { CustomEndpointDraft } from "./custom-endpoint-config";
+import { CUSTOM_ENDPOINT_PREFIX, type CustomEndpointDraft } from "./custom-endpoint-config";
 import { dispatchNewProviders } from "../../../../app/lib/provider-events";
 import { updateManagedDisabledProviders } from "../managed-engine-config";
 import {
@@ -2555,6 +2555,10 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
   };
 
   const probeCustomEndpointAction = async (input: CustomEndpointProbeRequest) => {
+    // Symmetric with saveCustomEndpointAction: the request has no providerId
+    // of its own yet (the endpoint may not be saved), but the policy check
+    // only cares that the id carries the cep_ prefix, not its specific value.
+    assertProviderAllowedByDesktopPolicy(CUSTOM_ENDPOINT_PREFIX);
     return await (await resolveCustomEndpointClient()).probeProviderEndpoint(input);
   };
 
