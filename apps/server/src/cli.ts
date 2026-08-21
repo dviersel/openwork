@@ -10,6 +10,8 @@ import {
   removeEngineInstance,
   reapOrphanEngineInstances,
 } from "./engine-registry.js";
+import { EnvService } from "./env-file.js";
+import { mergeEnvStoreIntoEngineEnv } from "./engine-env.js";
 import { createManagedOpencodeServer, type ManagedOpencodeServer } from "./managed-opencode.js";
 import { clearEnginePoolForConfig, computeEngineConfigFingerprint, type EnginePool, type EngineSpawnTemplate } from "./engine-pool.js";
 import {
@@ -75,14 +77,15 @@ if (!config.opencodeBaseUrl && process.env.OPENWORK_MANAGE_OPENCODE === "1") {
     await mkdir(managedOpencodeCwd, { recursive: true });
     await sweepLegacyOpenCodeConfig(config).catch(() => undefined);
     const opencodeModelsUrl = await resolveOpencodeModelsUrl();
-    const engineEnv: Record<string, string | undefined> = {
+    const envStore = new EnvService();
+    const engineEnv: Record<string, string | undefined> = mergeEnvStoreIntoEngineEnv({
       ...(process.env.OPENWORK_DEV_MODE ? { OPENWORK_DEV_MODE: process.env.OPENWORK_DEV_MODE } : {}),
       ...(process.env.OPENWORK_UI_CONTROL_DISCOVERY ? { OPENWORK_UI_CONTROL_DISCOVERY: process.env.OPENWORK_UI_CONTROL_DISCOVERY } : {}),
       OPENWORK_SERVER_URL: serverUrl,
       OPENWORK_SERVER_TOKEN: config.token,
       OPENCODE_CONFIG: runtimeConfigPath,
       OPENCODE_MODELS_URL: opencodeModelsUrl,
-    };
+    }, await envStore.list().catch(() => []));
     const engineSpawnTemplate: EngineSpawnTemplate = {
       bin: process.env.OPENWORK_OPENCODE_BIN,
       cwd: managedOpencodeCwd,

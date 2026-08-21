@@ -8,6 +8,8 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { resolveServerConfig, type CliArgs } from "./config.js";
+import { EnvService } from "./env-file.js";
+import { mergeEnvStoreIntoEngineEnv } from "./engine-env.js";
 import {
   buildEngineAuthProbeHeader,
   registerEngineInstance,
@@ -203,16 +205,17 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
       const opencodeModelsUrl = await duringStartup(() => resolveOpencodeModelsUrl());
 
       const opencodeBin = options.opencodeBin || process.env.OPENWORK_OPENCODE_BIN;
+      const envStore = new EnvService();
       // Shared by the first spawn and by any later rollover standby, so a
       // replacement engine is identical apart from its port.
-      const engineEnv: Record<string, string | undefined> = {
+      const engineEnv: Record<string, string | undefined> = mergeEnvStoreIntoEngineEnv({
         ...(process.env.OPENWORK_DEV_MODE ? { OPENWORK_DEV_MODE: process.env.OPENWORK_DEV_MODE } : {}),
         ...(process.env.OPENWORK_UI_CONTROL_DISCOVERY ? { OPENWORK_UI_CONTROL_DISCOVERY: process.env.OPENWORK_UI_CONTROL_DISCOVERY } : {}),
         OPENWORK_SERVER_URL: serverUrl,
         OPENWORK_SERVER_TOKEN: config.token,
         OPENCODE_CONFIG: runtimeConfigPath,
         OPENCODE_MODELS_URL: opencodeModelsUrl,
-      };
+      }, await duringStartup(() => envStore.list().catch(() => [])));
       engineSpawnTemplate = {
         bin: opencodeBin,
         cwd,
