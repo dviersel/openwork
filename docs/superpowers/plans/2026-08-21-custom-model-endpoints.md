@@ -528,7 +528,7 @@ If Task 2 answered "the engine ignores `id`", omit `wireId` from `CustomEndpoint
 Create `apps/app/tests/custom-endpoint-config.test.ts`:
 
 ```ts
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 
 import {
   buildCustomEndpointConfig,
@@ -1980,7 +1980,7 @@ The orchestration layer: read the global provider map, save a draft (credential 
 Create `apps/app/tests/custom-endpoint-actions.test.ts`:
 
 ```ts
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 
 import {
   listCustomEndpoints,
@@ -2383,7 +2383,7 @@ If Task 2 answered "the engine ignores `id`", omit `providers.custom_endpoint_mo
 
 Create `apps/app/tests/custom-endpoint-form-state.test.ts`, importing from
 `../src/react-app/domains/connections/provider-auth/custom-endpoint-form-state`
-and using `import { describe, expect, test } from "vitest";` to match the other
+and using `import { describe, expect, test } from "bun:test";` to match the other
 `apps/app/tests/*.test.ts` files.
 
 The module under test exposes exactly this surface — implement it in Step 4:
