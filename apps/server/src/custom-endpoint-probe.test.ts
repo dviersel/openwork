@@ -107,20 +107,34 @@ describe("probeCustomEndpoint", () => {
     expect(result.ok).toBe(true);
   });
 
-  test("reports an auth failure without falling through to success", async () => {
+  test("reports an auth failure without falling through to the messages fallback", async () => {
+    const calls: string[] = [];
     const result = await probeCustomEndpoint(input(), {
-      fetchImpl: async () => jsonResponse(401, { error: "unauthorized" }),
+      fetchImpl: async (url) => {
+        calls.push(url);
+        if (url.endsWith("/models")) return jsonResponse(401, { error: "unauthorized" });
+        // Without the short-circuit the fallback lands here and would report
+        // success — which is exactly what must never happen.
+        return jsonResponse(400, { error: { type: "invalid_request_error" } });
+      },
       catalog,
     });
+    expect(calls).toEqual([`${BASE}/models`]);
     expect(result.ok).toBe(false);
     expect(result.detail).toBe("Authentication failed (HTTP 401). Check the credential.");
   });
 
-  test("reports 403 as an auth failure", async () => {
+  test("reports 403 as an auth failure without falling through", async () => {
+    const calls: string[] = [];
     const result = await probeCustomEndpoint(input(), {
-      fetchImpl: async () => jsonResponse(403, {}),
+      fetchImpl: async (url) => {
+        calls.push(url);
+        if (url.endsWith("/models")) return jsonResponse(403, {});
+        return jsonResponse(400, {});
+      },
       catalog,
     });
+    expect(calls).toEqual([`${BASE}/models`]);
     expect(result.ok).toBe(false);
     expect(result.detail).toBe("Authentication failed (HTTP 403). Check the credential.");
   });
