@@ -55,7 +55,8 @@ Work on branch `feat/custom-model-endpoints` (already created; the spec is commi
 - `apps/server/src/engine-env.ts` — merges the user env store into the engine spawn environment.
 
 **New — UI:**
-- `apps/app/src/react-app/domains/connections/provider-auth/custom-endpoint-form.tsx` — the form. Its own file because `provider-auth-modal.tsx` is already 1094 lines.
+- `apps/app/src/react-app/domains/connections/provider-auth/custom-endpoint-form-state.ts` — pure state transitions for the form, so its behavior is testable without a DOM.
+- `apps/app/src/react-app/domains/connections/provider-auth/custom-endpoint-form.tsx` — the React shell. Its own file because `provider-auth-modal.tsx` is already 1094 lines.
 
 **New — test fixtures and specs:**
 - `evals/packages/testkit/src/anthropic-gateway.ts` — in-process Anthropic-dialect stub gateway.
@@ -392,7 +393,7 @@ The question: when a provider entry declares `"models": { "display-id": { "id": 
 Write `/tmp/wire-id-spike.ts` and run it with `bun /tmp/wire-id-spike.ts`. Keep it running; it prints its base URL.
 
 ```ts
-import { startAnthropicGateway } from "./evals/packages/testkit/src/anthropic-gateway.ts";
+import { startAnthropicGateway } from "/Users/dylan/projects/openwork/evals/packages/testkit/src/anthropic-gateway.ts";
 
 const gateway = await startAnthropicGateway({
   modelId: "wire-id",
@@ -2214,9 +2215,24 @@ git commit -m "feat(providers): add custom endpoint client methods and actions"
 Its own component file — `provider-auth-modal.tsx` is already 1094 lines and must not absorb this.
 
 **Files:**
+- Create: `apps/app/src/react-app/domains/connections/provider-auth/custom-endpoint-form-state.ts`
 - Create: `apps/app/src/react-app/domains/connections/provider-auth/custom-endpoint-form.tsx`
 - Modify: `apps/app/src/i18n/locales/en.ts`
+- Test: `apps/app/tests/custom-endpoint-form-state.test.ts`
 - Test: `apps/app/tests/custom-endpoint-form.test.tsx`
+
+**Testing constraint (controller ruling — read before Step 2):** `apps/app` has
+no testing-library. All 15 existing `.test.tsx` files render with
+`renderToStaticMarkup` from `react-dom/server` under `bun:test`, which cannot
+type or click. Adding a testing-library would contradict the "smallest possible
+diff" constraint. So the form's behavior is split:
+
+- **`custom-endpoint-form-state.ts`** holds every state transition as pure
+  functions over a `CustomEndpointFormState` value. This is where the real
+  tests live, in plain `bun:test`.
+- **`custom-endpoint-form.tsx`** is a thin React shell: local state, call a
+  transition, render. Its `.test.tsx` does `renderToStaticMarkup` smoke checks
+  only — given a state, the right fields appear.
 
 **Interfaces:**
 - Consumes: everything from Tasks 3 and 7.
@@ -2279,56 +2295,103 @@ If Task 2 answered "the engine ignores `id`", omit `providers.custom_endpoint_mo
   "providers.custom_endpoint_model_noncanonical": "This id is not a canonical Claude name, so extended thinking may not be enabled for it.",
 ```
 
-- [ ] **Step 2: Write the failing test**
+- [ ] **Step 2: Write the failing state test**
 
-Create `apps/app/tests/custom-endpoint-form.test.tsx`. Follow the render/query style already used in `apps/app/tests/agent-context-diagnostics-report.test.tsx` — read that file first and match its imports and helpers exactly rather than introducing a new testing-library setup.
+Create `apps/app/tests/custom-endpoint-form-state.test.ts`, importing from
+`../src/react-app/domains/connections/provider-auth/custom-endpoint-form-state`
+and using `import { describe, expect, test } from "vitest";` to match the other
+`apps/app/tests/*.test.ts` files.
 
-Cover exactly these behaviors:
+The module under test exposes exactly this surface — implement it in Step 4:
 
-```
-1. "shows x-api-key for the Anthropic dialect and hides it for OpenAI"
-   Render with editing=null, assert the auth select options; switch dialect to
-   "openai"; assert "x-api-key" is gone and the selection fell back to "bearer".
-
-2. "reveals the header name field only for the custom-header scheme"
-   Select custom-header; assert the header name input appears.
-
-3. "derives a provider id and env key from the name and stops deriving after an edit"
-   Type "Corp Claude"; assert the env key field shows CEP_CORP_CLAUDE_API_KEY;
-   edit the env key by hand; retype the name; assert the hand-edited value stuck.
-
-4. "blocks save and shows the validation message when no model is present"
-   Fill name/base URL/credential, leave the model table empty, click save;
-   assert onSave was not called and "Add at least one model." is shown.
-
-5. "fills the model table from a successful probe"
-   Stub onProbe to resolve { ok: true, detail: "Found 1 model.", models:
-   [{ id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", catalog: { reasoning: true } }] };
-   click test; assert one model row exists carrying that id, and that the
-   catalog rides through to onSave's draft when saved.
-
-6. "shows the probe detail without adding rows when the gateway has no model list"
-   Stub onProbe to resolve { ok: true, detail: "Reachable. This gateway has no
-   model list — add model ids by hand.", models: [] }; assert the detail renders
-   and the table is still empty.
-
-7. "surfaces a failed probe as an error and still allows manual entry"
-   Stub onProbe to resolve { ok: false, detail: "Authentication failed (HTTP 401).
-   Check the credential.", models: [] }; assert the detail renders and the save
-   button is still enabled.
-
-8. "rejects malformed JSON in extra headers"
-   Type "{" into extra headers, click save; assert onSave was not called and
-   "Extra headers must be valid JSON." is shown.
-
-9. "omits the credential from the saved draft when editing and leaving it blank"
-   Render with an editing draft, change only the display name, save; assert
-   onSave was called with credential === null.
+```ts
+export type CustomEndpointFormState = {
+  name: string;
+  dialect: CustomEndpointDialect;
+  baseUrl: string;
+  authScheme: CustomEndpointAuthScheme;
+  authHeaderName: string;
+  credential: string;
+  credentialEnvKey: string;
+  envKeyTouched: boolean;
+  headersText: string;
+  models: CustomEndpointModelDraft[];
+  providerId: string;
+  probeDetail: string | null;
+  error: string | null;
+};
+export function initialFormState(editing: CustomEndpointDraft | null, taken: string[]): CustomEndpointFormState;
+export function setName(state: CustomEndpointFormState, name: string, taken: string[]): CustomEndpointFormState;
+export function setDialect(state: CustomEndpointFormState, dialect: CustomEndpointDialect): CustomEndpointFormState;
+export function setEnvKey(state: CustomEndpointFormState, key: string): CustomEndpointFormState;
+export function applyProbeResult(state: CustomEndpointFormState, result: CustomEndpointProbeResponse): CustomEndpointFormState;
+export function toProbeRequest(state: CustomEndpointFormState): CustomEndpointProbeRequest;
+export function toDraft(state: CustomEndpointFormState): { draft: CustomEndpointDraft; credential: string | null } | { error: string };
 ```
 
-- [ ] **Step 3: Run the test to verify it fails**
+Write one test per behavior below. Each uses `initialFormState(null, [])` unless
+stated, and asserts on the returned state — no rendering involved.
 
-Run: `cd apps/app && bun test --isolate tests/custom-endpoint-form.test.tsx`
+```
+ 1. setName derives providerId and credentialEnvKey
+    setName(s, "Corp Claude", []) -> providerId "cep_corp_claude",
+    credentialEnvKey "CEP_CORP_CLAUDE_API_KEY".
+
+ 2. setEnvKey stops the derivation
+    setEnvKey(s, "MY_KEY") then setName(s, "Other Name", []) ->
+    credentialEnvKey stays "MY_KEY", envKeyTouched true, providerId still updates.
+
+ 3. initialFormState on an editing draft freezes identity
+    initialFormState(draft, []) -> providerId and credentialEnvKey come from the
+    draft, credential is "" (never prefilled), envKeyTouched true.
+
+ 4. setDialect("openai") resets an unavailable auth scheme
+    From authScheme "x-api-key", setDialect(s, "openai") -> authScheme "bearer".
+
+ 5. setDialect("openai") keeps an available auth scheme
+    From authScheme "custom-header", setDialect(s, "openai") -> still "custom-header".
+
+ 6. toProbeRequest carries the typed credential and parsed headers
+    headersText '{"X-Corp-Tenant":"applab"}' -> request.headers equals
+    { "X-Corp-Tenant": "applab" }, request.credential is the typed credential.
+
+ 7. applyProbeResult with models replaces the model table and stores the detail
+    result { ok: true, detail: "Found 1 model.", models: [{ id: "claude-sonnet-4-5",
+    name: "Claude Sonnet 4.5", catalog: { reasoning: true } }] } -> one model row
+    with wireId null and catalog { reasoning: true }; probeDetail set; error null.
+
+ 8. applyProbeResult with no models keeps the table and shows the detail
+    result { ok: true, detail: "Reachable. This gateway has no model list — add
+    model ids by hand.", models: [] } -> models unchanged, probeDetail set.
+
+ 9. applyProbeResult with ok false records the detail as an error
+    result { ok: false, detail: "Authentication failed (HTTP 401). Check the
+    credential.", models: [] } -> error set to that detail, models unchanged.
+
+10. toDraft rejects malformed extra headers
+    headersText "{" -> { error: "Extra headers must be valid JSON." }.
+
+11. toDraft rejects a non-object extra headers value
+    headersText "[]" -> { error: "Extra headers must be valid JSON." }.
+
+12. toDraft surfaces validateCustomEndpointDraft failures
+    A state with no models -> { error: "Add at least one model." }.
+
+13. toDraft returns a valid draft and the typed credential
+    A complete state with credential "secret-value" -> draft.providerId
+    "cep_corp_claude" and credential "secret-value".
+
+14. toDraft returns a null credential when the field is blank
+    Same state with credential "   " -> credential null, draft still valid.
+
+15. toDraft carries probe catalog metadata into the draft
+    After behavior 7's applyProbeResult, toDraft's model entry keeps
+    catalog { reasoning: true }.
+```
+
+- [ ] **Step 3: Run the state test to verify it fails**
+
+Run: `cd apps/app && bun test --isolate tests/custom-endpoint-form-state.test.ts`
 Expected: FAIL — module not found.
 
 - [ ] **Step 4: Implement the form**
@@ -2337,9 +2400,10 @@ Create `apps/app/src/react-app/domains/connections/provider-auth/custom-endpoint
 
 Requirements, all enforced by the tests above:
 
-- Local state per draft field, plus `credential` (always blank on mount, even when editing) and `headersText` (the JSON textarea).
-- `providerId`/`credentialEnvKey` come from `deriveCustomEndpointIds(name, takenProviderIds)` on every name change **until** the user edits the env key, tracked by an `envKeyTouched` flag. When `editing` is non-null, both are fixed and the env key input is read-only.
-- The auth scheme select is driven by `customEndpointAuthSchemes(dialect)`. On dialect change, if the current scheme is no longer offered, reset it to `"bearer"`.
+- **All state transitions live in `custom-endpoint-form-state.ts`** (Step 2's surface). The component holds one `useState<CustomEndpointFormState>` and calls those functions — it must not reimplement derivation, dialect reconciliation, header parsing, or validation inline. Anything the component computes itself is untested, because the component test can only render.
+- Implement the state module first, to the tests from Step 2, then write the shell.
+- `initialFormState` leaves `credential` blank even when editing, so an edit that does not retype the credential sends `null` and the stored one survives.
+- When `editing` is non-null, `providerId`/`credentialEnvKey` are fixed and the env key input renders read-only.
 - Base URL help text switches on dialect between the two `..._base_url_help_*` keys.
 - "Test connection" calls `props.onProbe` with the current field values and the typed credential; on `ok` with models, replace the model table; always render `detail`.
 - Save parses `headersText` (empty string means `{}`), builds the draft, and calls `props.onSave(draft, credential.trim() || null)`. Validation errors from `validateCustomEndpointDraft` render inline; do not call `onSave`.
@@ -2347,10 +2411,32 @@ Requirements, all enforced by the tests above:
 - After a save that included a credential, the caller shows the restart notice — the form itself does not restart anything. Do not add a restart button here; Settings → Environment already owns that affordance.
 - All user-visible strings go through `t()`.
 
-- [ ] **Step 5: Run the test to verify it passes**
+- [ ] **Step 5: Run the state test to verify it passes**
+
+Run: `cd apps/app && bun test --isolate tests/custom-endpoint-form-state.test.ts`
+Expected: PASS, 15 tests.
+
+- [ ] **Step 5b: Add the component smoke test**
+
+Create `apps/app/tests/custom-endpoint-form.test.tsx`. Read
+`apps/app/tests/agent-context-diagnostics-report.test.tsx:1-30` first and copy
+its harness exactly — `/** @jsxImportSource react */`, `bun:test`, and
+`renderToStaticMarkup` from `react-dom/server`. Three assertions, all static:
+
+```
+1. "renders the Anthropic auth options including x-api-key"
+   Render the form with editing=null; assert the markup contains the
+   x-api-key option label and the base URL label.
+2. "renders the header name field for the custom-header scheme"
+   Render with an editing draft whose authScheme is "custom-header"; assert
+   the markup contains the header name label.
+3. "does not prefill the credential when editing"
+   Render with an editing draft; assert the credential input's markup carries
+   no value attribute holding the credential.
+```
 
 Run: `cd apps/app && bun test --isolate tests/custom-endpoint-form.test.tsx`
-Expected: PASS, 9 tests.
+Expected: PASS, 3 tests.
 
 - [ ] **Step 6: Typecheck**
 
@@ -2360,7 +2446,7 @@ Expected: no errors.
 - [ ] **Step 7: Commit**
 
 ```bash
-git add apps/app/src/react-app/domains/connections/provider-auth/custom-endpoint-form.tsx apps/app/src/i18n/locales/en.ts apps/app/tests/custom-endpoint-form.test.tsx
+git add apps/app/src/react-app/domains/connections/provider-auth/custom-endpoint-form-state.ts apps/app/src/react-app/domains/connections/provider-auth/custom-endpoint-form.tsx apps/app/src/i18n/locales/en.ts apps/app/tests/custom-endpoint-form-state.test.ts apps/app/tests/custom-endpoint-form.test.tsx
 git commit -m "feat(providers): add the custom endpoint form"
 ```
 
