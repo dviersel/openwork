@@ -1804,6 +1804,18 @@ describe("mergeEnvStoreIntoEngineEnv", () => {
     expect(result.OPENWORK_SERVER_TOKEN).toBe("real-token");
   });
 
+  // The case above cannot distinguish precedence on its own: OPENWORK_SERVER_TOKEN
+  // is also reserved, so the reserved-key check rejects the store entry first and
+  // the test passes even with the precedence guard deleted. This key is NOT
+  // reserved, so only `merged[key] !== undefined` can keep the wired value.
+  test("explicit wiring beats the store even for a key that is not reserved", () => {
+    const result = mergeEnvStoreIntoEngineEnv(
+      { CEP_CORP_CLAUDE_API_KEY: "wired-value" },
+      [{ key: "CEP_CORP_CLAUDE_API_KEY", value: "store-value" }],
+    );
+    expect(result.CEP_CORP_CLAUDE_API_KEY).toBe("wired-value");
+  });
+
   test("skips reserved keys even when the engine env has no such entry", () => {
     const result = mergeEnvStoreIntoEngineEnv({}, [
       { key: "OPENCODE_CONFIG", value: "/tmp/hijack.json" },
@@ -1877,7 +1889,7 @@ export function mergeEnvStoreIntoEngineEnv(
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `cd apps/server && bun --conditions=development test src/engine-env.test.ts`
-Expected: PASS, 6 tests.
+Expected: PASS, 7 tests.
 
 - [ ] **Step 5: Wire it into `cli.ts`**
 
@@ -2549,12 +2561,20 @@ Connect Task 8's form to Task 7's actions and put the entry point where users lo
 In `store.ts`, add four thin delegating functions above the `return {` at line 2499, then add them to the returned object. They resolve the client the same way `patchRuntimeProviders` does (line 711) and enforce policy the same way the rest of the store does.
 
 ```ts
+  // Deliberately NOT gated on `resolveOpenworkConfigTarget(...).canUseOpenworkServer`.
+  // That flag requires a non-null runtime workspace id (store.ts:404-418), but every
+  // route this feature uses is ENGINE-GLOBAL and takes no workspace:
+  // GET/PATCH /runtime-config/providers and POST /provider-endpoint/probe. Gating on
+  // a workspace would refuse to add a corporate endpoint before any workspace exists
+  // — a real flow here (see evals/specs/cloud-provider-before-workspace.e2e.test.ts),
+  // and a bad first-run experience for exactly the user this feature is for.
   const resolveCustomEndpointClient = async (): Promise<CustomEndpointClient> => {
-    const { openworkClient, canUseOpenworkServer } = await resolveOpenworkConfigTarget("write");
-    if (!canUseOpenworkServer || !openworkClient) {
+    const snapshot = options.openworkServer.getSnapshot();
+    const client = snapshot.openworkServerClient;
+    if (snapshot.openworkServerStatus !== "connected" || !client) {
       throw new Error("OpenWork server unavailable. Connect to manage custom endpoints.");
     }
-    return openworkClient;
+    return client;
   };
 
   const listCustomEndpointsAction = async () => {
