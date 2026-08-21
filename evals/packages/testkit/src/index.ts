@@ -2,6 +2,7 @@ export { createDesktopHandoffGrant, signInDesktopAs } from "@openwork/behaviors"
 export type { DesktopHandle } from "@openwork/hosts";
 export { test } from "./fixture.ts";
 export * from "./app.ts";
+export * from "./anthropic-gateway.ts";
 export * from "./brief.ts";
 export * from "./eventually.ts";
 export * from "./faults.ts";
