@@ -2701,7 +2701,18 @@ onSave: async (draft: CustomEndpointDraft, credential: string | null): Promise<v
 },
 ```
 
-`markEnvironmentChangesPending` is the `markChangesPending` callback already exposed by `EnvironmentVariableProvider` (`apps/app/src/react-app/domains/settings/pages/environment-variable-provider.tsx:128`). Use the existing hook that reads it rather than duplicating the `setUserEnvPendingChanges` call — the Settings → Environment page's "Apply changes" button then becomes the single place a user applies it, exactly as it already works for a hand-added variable.
+**Do not reach for a context hook here.** `markChangesPending` is private to `EnvironmentVariableProvider`; the five hooks that file exports (`useEnvironmentVariableList`, `useEnvironmentVariableApplyChanges`, `useEnvironmentVariableModify`, `useEnvironmentVariableRemove`, `useIsEnvironmentVariableChangesPending`, `useEnvironmentVariableAvailability`) do not include it. And the provider is mounted at `session-surface.tsx:2076` around the message-list subtree only — it does **not** wrap `ProviderAuthModal`, which renders from `session-page.tsx:1614`. A hook call from the save handler would find no provider.
+
+Instead set the durable server-side flag the provider itself reads, and refresh anything already mounted:
+
+```ts
+await client.setUserEnvPendingChanges(true, environmentRuntimeKey);
+getReactQueryClient().invalidateQueries({
+  queryKey: ["settings", "environment", "pending-changes", environmentRuntimeKey],
+});
+```
+
+`setUserEnvPendingChanges(pendingChanges, runtimeKey?)` is at `openwork-server.ts:2359`; `environmentRuntimeKey` is already computed in `session-route.tsx:736`. The provider reads the same flag through `getUserEnvStatus`, so Settings → Environment shows its "Apply changes" affordance on next open, exactly as it does for a hand-added variable — which keeps that page the single place a user applies env changes.
 
 Do **not** call `handleApplyEnvironmentChanges` directly from the save path: it respawns the whole local stack and it throws while `activeReloadBlockingSessions` is non-empty. Saving an endpoint mid-run must not kill the run.
 
