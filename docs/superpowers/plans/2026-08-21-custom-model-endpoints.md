@@ -411,29 +411,52 @@ setInterval(() => {
 
 - [ ] **Step 2: Launch the headless stack**
 
-Run: `pnpm dev:headless-web --detach`
-Then read `tmp/dev-headless-web.json` for `webUrl` and the client/host tokens.
+Run from the repo root: `pnpm dev:headless-web --detach`
+
+Then read `tmp/dev-headless-web.json`. It carries `openworkUrl`, `token`
+(client bearer), `hostToken`, and the workspace. The file is owner-only because
+it holds live tokens — do not print it into a report or a commit.
 
 - [ ] **Step 3: Install a hand-written provider entry with a mismatched id**
 
-Substitute the host token and the base URL from Steps 1-2:
+The display id and the upstream id differ on purpose: the map key is
+`display-id`, the entry's `id` field is `wire-id`. Whichever string the gateway
+receives is the answer.
 
 ```bash
-curl -sS -X PATCH "$OPENWORK_SERVER_URL/runtime-config/providers" \
+curl -sS -X PATCH "$OPENWORK_URL/runtime-config/providers" \
   -H "x-openwork-host-token: $HOST_TOKEN" \
   -H "content-type: application/json" \
   -d '{"provider":{"cep_spike":{"npm":"@ai-sdk/anthropic","name":"Spike","options":{"baseURL":"'"$BASE_URL"'","apiKey":"spike-key"},"models":{"display-id":{"id":"wire-id","name":"Spike Model"}}}}}'
 ```
 
-- [ ] **Step 4: Send one message through the `display-id` model**
+Expect `{"ok":true,...}` with a `reload` field. If `reload` is `"skipped"`, the
+write did not change anything — check the payload.
 
-Open `webUrl`, pick "Spike / Spike Model" in the model picker, send `hi`.
+- [ ] **Step 4: Send one message through the `display-id` model over HTTP**
+
+No UI is needed. The OpenWork server proxies the engine under `/opencode/*`
+(see `apps/server/src/opencode-proxy-gate.ts`), so drive the engine directly
+with the client bearer token.
+
+Determine the exact request shape from the installed SDK rather than guessing —
+read `node_modules/@opencode-ai/sdk` types for the session-create and
+session-message operations, or `apps/app/src/app/lib/` for an existing call
+site. You need to (a) create a session in the workspace and (b) post a text
+message selecting `providerID: "cep_spike"`, `modelID: "display-id"`.
+
+The message will fail to produce a useful answer — the stub returns a canned
+reply and the engine may error afterwards. That does not matter. The only thing
+being measured is what the gateway received.
 
 - [ ] **Step 5: Read the answer**
 
 Watch the spike script's output.
 - `MODEL_ON_WIRE wire-id` → the engine honors `id`. **`wireId` stays** in Task 3 exactly as the spec describes.
-- `MODEL_ON_WIRE display-id` → the engine ignores `id`. **`wireId` is dropped**: remove it from `CustomEndpointModelDraft`, remove the "Upstream id" column from the form in Task 7, and instead render a warning under the model table whenever a model id does not match `/^claude-[a-z]+-\d/` for the Anthropic dialect, reading: *"This id is not a canonical Claude name, so extended thinking may not be enabled for it."*
+- `MODEL_ON_WIRE display-id` → the engine ignores `id`. **`wireId` is dropped**: remove it from `CustomEndpointModelDraft`, remove the "Upstream id" column from the form in Task 8, and instead render a warning under the model table whenever a model id does not match `/^claude-[a-z]+-\d/` for the Anthropic dialect, reading: *"This id is not a canonical Claude name, so extended thinking may not be enabled for it."*
+
+If no `/messages` request reaches the stub at all, the answer is neither —
+report BLOCKED with the engine's error rather than guessing.
 
 - [ ] **Step 6: Record the answer in the spec and commit**
 
