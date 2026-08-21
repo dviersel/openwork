@@ -1199,20 +1199,37 @@ describe("probeCustomEndpoint", () => {
     expect(result.ok).toBe(true);
   });
 
-  test("reports an auth failure without falling through to success", async () => {
+  // Mock PER-URL, not uniformly. If /messages also returned 401 these tests
+  // would pass with the auth short-circuit deleted — the fallback would produce
+  // the same ok:false result — and the property they name would be unguarded.
+  // Returning 400 from /messages is what the short-circuit must prevent being
+  // reported as success.
+  test("reports an auth failure without falling through to the messages fallback", async () => {
+    const calls: string[] = [];
     const result = await probeCustomEndpoint(input(), {
-      fetchImpl: async () => jsonResponse(401, { error: "unauthorized" }),
+      fetchImpl: async (url) => {
+        calls.push(url);
+        if (url.endsWith("/models")) return jsonResponse(401, { error: "unauthorized" });
+        return jsonResponse(400, { error: { type: "invalid_request_error" } });
+      },
       catalog,
     });
+    expect(calls).toEqual([`${BASE}/models`]);
     expect(result.ok).toBe(false);
     expect(result.detail).toBe("Authentication failed (HTTP 401). Check the credential.");
   });
 
-  test("reports 403 as an auth failure", async () => {
+  test("reports 403 as an auth failure without falling through", async () => {
+    const calls: string[] = [];
     const result = await probeCustomEndpoint(input(), {
-      fetchImpl: async () => jsonResponse(403, {}),
+      fetchImpl: async (url) => {
+        calls.push(url);
+        if (url.endsWith("/models")) return jsonResponse(403, {});
+        return jsonResponse(400, {});
+      },
       catalog,
     });
+    expect(calls).toEqual([`${BASE}/models`]);
     expect(result.ok).toBe(false);
     expect(result.detail).toBe("Authentication failed (HTTP 403). Check the credential.");
   });
@@ -2232,11 +2249,19 @@ In `apps/app/src/app/lib/openwork-server.ts`, directly after `deleteUserEnv` (li
         hostToken,
         method: "POST",
         body: input,
-        timeoutMs: 30_000,
+        timeoutMs: timeouts.providerEndpointProbe,
       }),
 ```
 
 The `PATCH` body is wrapped in `{ provider: update }` because the server's `parseRuntimeProviderPatchPayload` reads `body.provider`.
+
+Add one entry to the `timeouts` object at `openwork-server.ts:1479`, beside the existing `config: 10_000`:
+
+```ts
+    providerEndpointProbe: 45_000,
+```
+
+45s, not 30s: the server-side probe can spend 15s on `GET /models`, then another 15s on the `POST /messages` fallback, plus up to 5s fetching the model catalog. A 30s client timeout would abandon a request the server is still answering and surface a transport error instead of the probe's real verdict — the worst possible output for a button whose entire job is diagnosing a gateway.
 
 - [ ] **Step 5: Run the test to verify it passes**
 
