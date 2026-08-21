@@ -202,18 +202,29 @@ function isRespawned(before: StackIdentity, latest: StackIdentity): boolean {
  * the engine's process env at spawn, so talking to the old process means an
  * unresolved `{env:...}` and an auth failure that reads exactly like a product
  * bug. Only a new pid proves the environment was actually picked up.
+ *
+ * The read itself is allowed to fail while this runs: a real restart takes the
+ * engine and the in-process server down, so `runtimeStatus` can be unavailable
+ * or half-populated for a stretch in the middle. Those failures are the restart
+ * happening, not a reason to abandon the wait.
  */
 async function waitForStackRespawn(app: Surface, before: StackIdentity, timeoutMs: number): Promise<StackIdentity> {
   const deadline = Date.now() + timeoutMs;
   let latest = before;
+  let lastError = "";
   while (Date.now() < deadline) {
-    latest = await readStackIdentity(app);
-    if (isRespawned(before, latest) && latest.engineRunning) return latest;
+    try {
+      latest = await readStackIdentity(app);
+      if (isRespawned(before, latest) && latest.engineRunning) return latest;
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
     await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
   throw new Error(
     `The stack did not respawn within ${timeoutMs}ms of applying environment changes `
-    + `(before ${JSON.stringify(before)}, latest ${JSON.stringify(latest)}).`,
+    + `(before ${JSON.stringify(before)}, latest ${JSON.stringify(latest)}`
+    + `${lastError ? `, last read error: ${lastError}` : ""}).`,
   );
 }
 
@@ -234,13 +245,19 @@ async function waitForStackRespawn(app: Surface, before: StackIdentity, timeoutM
  */
 async function waitForProviderCatalogReady(app: Surface, workspaceId: string): Promise<void> {
   const status = await evalIn(app, `(async () => {
-    const port = localStorage.getItem("openwork.server.port");
-    const token = localStorage.getItem("openwork.server.token");
-    if (!port || !token) return "missing local server credentials";
-    const base = "http://127.0.0.1:" + port + "/workspace/" + encodeURIComponent(${JSON.stringify(workspaceId)}) + "/opencode";
     const deadline = Date.now() + 150_000;
     let last = "";
     while (Date.now() < deadline) {
+      // Re-read every pass: a restart can hand the renderer a new port and
+      // token, so credentials captured once go stale mid-wait.
+      const port = localStorage.getItem("openwork.server.port");
+      const token = localStorage.getItem("openwork.server.token");
+      if (!port || !token) {
+        last = "missing local server credentials";
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        continue;
+      }
+      const base = "http://127.0.0.1:" + port + "/workspace/" + encodeURIComponent(${JSON.stringify(workspaceId)}) + "/opencode";
       for (const path of ["/session", "/provider/auth"]) {
         try {
           const response = await fetch(base + path, { headers: { Authorization: "Bearer " + token } });
@@ -532,6 +549,9 @@ test.skipIf(missingRequirements.length > 0)(title, { timeout: 30 * 60_000 }, asy
     `/tmp/openwork-custom-endpoint-oai-second-${Date.now()}`,
     workspaceId,
   );
+  // A brand new workspace gets its own engine wiring; nothing downstream works
+  // until it is serving, and `waitUntilInteractive` does not prove that.
+  await waitForProviderCatalogReady(desktop, secondWorkspaceId);
   const secondWorkspaceModels = await eventually(() => readAvailableModels(desktop), {
     within: 60_000,
     intervalMs: 2_000,
@@ -550,6 +570,14 @@ test.skipIf(missingRequirements.length > 0)(title, { timeout: 30 * 60_000 }, asy
 
   // --- Remove the endpoint ---------------------------------------------------
   await openAiSettings(desktop, secondWorkspaceId);
+  // `removeCustomEndpointAction` deletes the entry and then calls
+  // `refreshProviders({ dispose: true })`. That refresh talks to the engine for
+  // the selected workspace, and it is NOT in the try's happy path: if it throws,
+  // `removeProviderFromState` never runs, so the row stays on screen under a
+  // "Failed to disconnect provider" banner even though the delete already
+  // succeeded. Observed exactly that with a second workspace whose engine was
+  // not serving yet (400 opencode_unconfigured), so gate on readiness here too.
+  await waitForProviderCatalogReady(desktop, secondWorkspaceId);
   await waitForText(desktop, PROVIDER_NAME, { timeoutMs: 30_000 });
   const disconnected = await evalIn(desktop, `(() => {
     const title = [...document.querySelectorAll("span")]
