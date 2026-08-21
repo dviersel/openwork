@@ -37,6 +37,8 @@ export const CUSTOM_ENDPOINT_PREFIX = "cep_";
 const ANTHROPIC_NPM = "@ai-sdk/anthropic";
 const OPENAI_NPM = "@ai-sdk/openai-compatible";
 const ENV_REFERENCE_PATTERN = /^\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/;
+const BEARER_HEADER = "Authorization";
+const BEARER_REFERENCE_PATTERN = /^Bearer\s+\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/;
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const RESERVED_ENV_PREFIXES = ["OPENWORK_", "OPENCODE_"];
 
@@ -100,19 +102,20 @@ export function deriveCustomEndpointIds(
 
 function authOptions(draft: CustomEndpointDraft): {
   apiKey?: string;
-  authToken?: string;
   authHeader: Record<string, string>;
 } {
   const reference = envReference(draft.credentialEnvKey);
   if (draft.authScheme === "custom-header") {
     const headerName = draft.authHeaderName?.trim() ?? "";
-    return { authHeader: headerName ? { [headerName]: reference } : {} };
+    // The empty apiKey is load-bearing: createAnthropic / createOpenAICompatible
+    // refuse to run without one. See PLACEHOLDER_APIKEY below.
+    return { apiKey: "", authHeader: headerName ? { [headerName]: reference } : {} };
   }
   if (draft.authScheme === "bearer") {
-    // @ai-sdk/anthropic exposes authToken for `Authorization: Bearer`;
-    // @ai-sdk/openai-compatible already sends apiKey as a Bearer token.
+    // @ai-sdk/openai-compatible already sends apiKey as a Bearer token; the
+    // Anthropic SDK has no equivalent option, so the header is written by hand.
     return draft.dialect === "anthropic"
-      ? { authToken: reference, authHeader: {} }
+      ? { apiKey: "", authHeader: { [BEARER_HEADER]: `Bearer ${reference}` } }
       : { apiKey: reference, authHeader: {} };
   }
   return { apiKey: reference, authHeader: {} };
@@ -124,9 +127,14 @@ export function buildCustomEndpointConfig(draft: CustomEndpointDraft): ProviderC
   // cannot shadow the credential.
   const headers = { ...draft.headers, ...auth.authHeader };
 
+  // PLACEHOLDER_APIKEY: when the credential travels in a header, apiKey is still
+  // written as an empty string. createAnthropic always derives an `x-api-key`
+  // header via loadApiKey(), which throws when neither apiKey nor
+  // ANTHROPIC_API_KEY is set; loadApiKey returns any string as-is, so `""`
+  // yields a harmless empty header that the explicit headers — spread after
+  // `x-api-key` — override.
   const options: Record<string, unknown> = { baseURL: draft.baseUrl.trim() };
   if (auth.apiKey !== undefined) options.apiKey = auth.apiKey;
-  if (auth.authToken !== undefined) options.authToken = auth.authToken;
   if (Object.keys(headers).length > 0) options.headers = headers;
 
   const models: Record<string, Record<string, unknown>> = {};
@@ -152,6 +160,16 @@ function readEnvKey(value: unknown): string | null {
   return match ? match[1] : null;
 }
 
+/** Finds the `Authorization: Bearer {env:KEY}` header the bearer scheme writes. */
+function readBearerHeader(headers: Record<string, string>): { name: string; envKey: string } | null {
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() !== BEARER_HEADER.toLowerCase()) continue;
+    const match = BEARER_REFERENCE_PATTERN.exec(value);
+    if (match) return { name, envKey: match[1] };
+  }
+  return null;
+}
+
 export function parseCustomEndpointConfig(
   providerId: string,
   entry: Record<string, unknown>,
@@ -168,10 +186,13 @@ export function parseCustomEndpointConfig(
   let authHeaderName: string | null = null;
   let credentialEnvKey = readEnvKey(options?.apiKey) ?? "";
 
-  const authTokenKey = readEnvKey(options?.authToken);
-  if (authTokenKey) {
+  // Bearer is detected before the generic header scan below: its header also
+  // holds an env reference, so the scan would claim it as a custom header.
+  const bearer = readBearerHeader(headers);
+  if (bearer) {
     authScheme = "bearer";
-    credentialEnvKey = authTokenKey;
+    credentialEnvKey = bearer.envKey;
+    delete headers[bearer.name];
   } else if (credentialEnvKey) {
     authScheme = dialect === "openai" ? "bearer" : "x-api-key";
   } else {

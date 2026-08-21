@@ -67,15 +67,30 @@ describe("auth schemes by dialect", () => {
 });
 
 describe("buildCustomEndpointConfig", () => {
-  test("anthropic + bearer puts the env reference on authToken", () => {
+  test("anthropic + bearer writes the Authorization header itself", () => {
     const config = buildCustomEndpointConfig(draft());
     expect(config.npm).toBe("@ai-sdk/anthropic");
     expect(config.name).toBe("Corp Claude");
     expect(config.options).toEqual({
       baseURL: "https://gw.corp.example/anthropic/v1",
-      authToken: "{env:CEP_CORP_CLAUDE_API_KEY}",
-      headers: { "X-Corp-Tenant": "applab" },
+      apiKey: "",
+      headers: {
+        "X-Corp-Tenant": "applab",
+        Authorization: "Bearer {env:CEP_CORP_CLAUDE_API_KEY}",
+      },
     });
+  });
+
+  // Regression guard: @ai-sdk/anthropic@2 has no authToken option, so the old
+  // shape was silently dropped and createAnthropic threw on the missing key.
+  test("anthropic + bearer never emits authToken and keeps an apiKey placeholder", () => {
+    const config = buildCustomEndpointConfig(draft());
+    expect(config.options).not.toHaveProperty("authToken");
+    expect(config.options).toHaveProperty("apiKey", "");
+    expect(config.options).toHaveProperty(
+      ["headers", "Authorization"],
+      "Bearer {env:CEP_CORP_CLAUDE_API_KEY}",
+    );
   });
 
   test("anthropic + x-api-key puts the env reference on apiKey", () => {
@@ -87,12 +102,28 @@ describe("buildCustomEndpointConfig", () => {
     });
   });
 
-  test("custom-header carries the credential and sets neither apiKey nor authToken", () => {
+  // The empty apiKey is required: createAnthropic derives an x-api-key header
+  // from loadApiKey(), which throws when no key and no env var are present.
+  test("anthropic + custom-header carries the credential beside an apiKey placeholder", () => {
     const config = buildCustomEndpointConfig(
       draft({ authScheme: "custom-header", authHeaderName: "X-Corp-Token" }),
     );
     expect(config.options).toEqual({
       baseURL: "https://gw.corp.example/anthropic/v1",
+      apiKey: "",
+      headers: { "X-Corp-Tenant": "applab", "X-Corp-Token": "{env:CEP_CORP_CLAUDE_API_KEY}" },
+    });
+    expect(config.options).not.toHaveProperty("authToken");
+  });
+
+  test("openai + custom-header also gets the apiKey placeholder", () => {
+    const config = buildCustomEndpointConfig(
+      draft({ dialect: "openai", authScheme: "custom-header", authHeaderName: "X-Corp-Token" }),
+    );
+    expect(config.npm).toBe("@ai-sdk/openai-compatible");
+    expect(config.options).toEqual({
+      baseURL: "https://gw.corp.example/anthropic/v1",
+      apiKey: "",
       headers: { "X-Corp-Tenant": "applab", "X-Corp-Token": "{env:CEP_CORP_CLAUDE_API_KEY}" },
     });
   });
@@ -145,11 +176,11 @@ describe("buildCustomEndpointConfig", () => {
     });
   });
 
-  test("omits the headers key entirely when there are no headers", () => {
-    const config = buildCustomEndpointConfig(draft({ headers: {} }));
+  test("omits the headers key entirely when a scheme needs no header", () => {
+    const config = buildCustomEndpointConfig(draft({ authScheme: "x-api-key", headers: {} }));
     expect(config.options).toEqual({
       baseURL: "https://gw.corp.example/anthropic/v1",
-      authToken: "{env:CEP_CORP_CLAUDE_API_KEY}",
+      apiKey: "{env:CEP_CORP_CLAUDE_API_KEY}",
     });
   });
 });
