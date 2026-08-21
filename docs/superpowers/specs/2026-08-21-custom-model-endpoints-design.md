@@ -106,8 +106,9 @@ Two details are worth copying outright:
 One Iris detail does **not** carry over: its `custom-header` mode feeds
 `createAnthropic` a placeholder `apiKey` and installs a `fetch` wrapper that
 strips the SDK's default header. OpenWork configures the engine declaratively
-and cannot inject a `fetch`, so custom-header mode must simply leave `apiKey`
-and `authToken` unset.
+and cannot inject a `fetch`, so custom-header mode instead sets `apiKey: ""`
+and lets the explicit header override the SDK's own — see the mapping table
+below and its note on why `authToken` is not used at all.
 
 ## Design
 
@@ -136,8 +137,11 @@ Example, Anthropic dialect with Bearer auth and one static routing header:
   "name": "Corp Claude",
   "options": {
     "baseURL": "https://gw.corp.example/anthropic/v1",
-    "authToken": "{env:CEP_CORP_CLAUDE_API_KEY}",
-    "headers": { "X-Corp-Tenant": "applab" }
+    "apiKey": "",
+    "headers": {
+      "X-Corp-Tenant": "applab",
+      "Authorization": "Bearer {env:CEP_CORP_CLAUDE_API_KEY}"
+    }
   },
   "models": {
     "claude-sonnet-4-5": {
@@ -191,8 +195,8 @@ Mapping rules:
 | auth scheme | Anthropic dialect | OpenAI dialect |
 |---|---|---|
 | `x-api-key` | `options.apiKey` | not offered |
-| `bearer` | `options.authToken` | `options.apiKey` (Bearer is native) |
-| `custom-header` | `options.headers[name]`; no `apiKey`/`authToken` | same |
+| `bearer` | `options.apiKey: ""` plus an explicit `Authorization: Bearer {env:...}` header | `options.apiKey` (Bearer is native) |
+| `custom-header` | `options.apiKey: ""` plus `options.headers[name]` | same |
 
 `x-api-key` is offered only for the Anthropic dialect. For the OpenAI family
 that header carries no meaning — `@ai-sdk/openai-compatible` sends `apiKey` as
@@ -201,8 +205,15 @@ silently doing something other than what its label says. A user whose
 OpenAI-shaped gateway genuinely wants `x-api-key` selects `custom-header` and
 names it.
 
-`@ai-sdk/anthropic` (v3) accepts `baseURL`, `apiKey`, `authToken`, and
-`headers`, which is what makes all three placements expressible.
+`@ai-sdk/anthropic` resolves to v2.0.56 in this engine, which accepts
+`baseURL`, `apiKey`, and `headers` but has no `authToken` option — that exists
+only in the v3 line this design originally assumed. `loadApiKey` throws when
+both `apiKey` and `ANTHROPIC_API_KEY` are absent, so bearer and custom-header
+modes set `apiKey: ""` as a harmless placeholder and carry the real credential
+in an explicit header instead. Commit `237885d21` replaced an earlier
+`authToken`-based implementation with this one after runtime evidence (the
+engine failing with "Anthropic API key is missing") proved the v3 shape
+unavailable at the resolved version.
 
 Static headers merge into `options.headers` *underneath* the auth header, so a
 user cannot accidentally shadow their own credential with a stale static entry.
